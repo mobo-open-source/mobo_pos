@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobo_pos/widgets/rating_dialog.dart';
-import 'package:mobo_pos/core/style.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_rating_bar/flutter_rating_bar.dart';
 
 void main() {
@@ -22,18 +22,22 @@ void main() {
   }
 
   group('CustomRatingDialog Widget Tests', () {
+    setUp(() {
+      // ReviewService persists its state in SharedPreferences.
+      SharedPreferences.setMockInitialValues({});
+    });
+
     testWidgets('renders all essential UI components', (WidgetTester tester) async {
       await tester.pumpWidget(createDialogForTesting(
         onGoodReview: (_, __) {},
         onBadReview: (_, __) {},
       ));
 
-      expect(find.text('Rate Us'), findsOneWidget);
-      expect(find.text('Tell others what you think about this app'), findsOneWidget);
+      expect(find.text("How's your experience ?"), findsOneWidget);
+      expect(find.textContaining('Your feedback helps us improve'), findsOneWidget);
       expect(find.byType(RatingBar), findsOneWidget);
-      expect(find.text('CONTINUE'), findsOneWidget);
-      expect(find.text('NEVER ASK AGAIN'), findsOneWidget);
-      expect(find.text('ASK ME LATER'), findsOneWidget);
+      expect(find.text('Submit'), findsOneWidget);
+      expect(find.text('Skip for Now'), findsOneWidget);
     });
 
     testWidgets('shows comment box only for low ratings', (WidgetTester tester) async {
@@ -70,7 +74,7 @@ void main() {
       ));
 
       // 5 stars by default
-      await tester.tap(find.text('CONTINUE'));
+      await tester.tap(find.text('Submit'));
       await tester.pump();
 
       expect(capturedRating, 5.0);
@@ -95,14 +99,14 @@ void main() {
       await tester.enterText(find.byType(TextField), 'Needs improvement');
       await tester.pump();
 
-      await tester.tap(find.text('CONTINUE'));
+      await tester.tap(find.text('Submit'));
       await tester.pump();
 
       expect(capturedRating, 1.0);
       expect(capturedComment, 'Needs improvement');
     });
    group('Dialog action buttons', () {
-      testWidgets('tapping ASK ME LATER pops context', (WidgetTester tester) async {
+      testWidgets('tapping Skip for Now pops context', (WidgetTester tester) async {
         await tester.pumpWidget(MaterialApp(
           home: Builder(
             builder: (context) => ElevatedButton(
@@ -116,7 +120,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(CustomRatingDialog), findsOneWidget);
 
-        await tester.tap(find.text('ASK ME LATER'));
+        await tester.tap(find.text('Skip for Now'));
         await tester.pumpAndSettle();
         expect(find.byType(CustomRatingDialog), findsNothing);
       });

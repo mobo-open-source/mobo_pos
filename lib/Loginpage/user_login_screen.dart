@@ -1,3 +1,5 @@
+import '../services/database_expiry.dart';
+import '../core/image_utils.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -12,6 +14,9 @@ import '../Isarmodel/user_profile.dart';
 import '../Isarmodel/Isar.dart';
 import '../services/storage_service.dart';
 import 'login_layout.dart';
+import '../services/session_store.dart';
+import '../services/password_store.dart';
+import '../core/utils/server_url_policy.dart';
 
 /// Screen for logging into a specific server and database with user credentials.
 class UserLoginScreen extends StatefulWidget {
@@ -103,6 +108,14 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
       return;
     }
 
+    final insecure = ServerUrlPolicy.violation(widget.serverUrl);
+    if (insecure != null) {
+      setState(() {
+        _errorMessage = insecure;
+      });
+      return;
+    }
+
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -137,7 +150,15 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
             password,
           )
           .timeout(const Duration(seconds: 30));
-      
+
+      if (await DatabaseExpiry.isExpired(
+        serverUrl: widget.serverUrl,
+        sessionId: response.id,
+      )) {
+        await DatabaseExpiry.markExpired(widget.serverUrl, widget.database);
+        throw const DatabaseExpiredException();
+      }
+      await DatabaseExpiry.unmarkExpired(widget.serverUrl, widget.database);
 
       // Fetch company information
       int? companyId;
@@ -220,7 +241,7 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
         'uri': widget.serverUrl,
         'dbName': widget.database,
         'password': _passwordController.text,
-        'image': userData['image_1920'] ?? '',
+        'image': ImageUtils.base64Of(userData['image_1920']),
       });
       await _saveUserData(prefs, updatedSession, userData, {});
       
@@ -256,7 +277,7 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
       }
 
       // Clear invalid session data
-      await prefs.remove('session_id');
+      await SessionStore.clear();
       await prefs.remove('companyId');
       await prefs.remove('allowedCompanies');
       
@@ -274,7 +295,7 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
       
       String errorMessage = 'Connection timed out. The server may be slow or unreachable. Please try again.';
 
-      await prefs.remove('session_id');
+      await SessionStore.clear();
       await prefs.remove('companyId');
       await prefs.remove('allowedCompanies');
       
@@ -297,7 +318,7 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
         errorMessage = 'Server sent invalid data. Please verify this is an Odoo server.';
       }
 
-      await prefs.remove('session_id');
+      await SessionStore.clear();
       await prefs.remove('companyId');
       await prefs.remove('allowedCompanies');
       
@@ -324,7 +345,7 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
         errorMessage = _formatOdooError(e);
       }
 
-      await prefs.remove('session_id');
+      await SessionStore.clear();
       await prefs.remove('companyId');
       await prefs.remove('allowedCompanies');
       
@@ -348,7 +369,7 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
         errorMessage = 'SSL handshake failed. Try using HTTP instead of HTTPS or contact your administrator.';
       }
 
-      await prefs.remove('session_id');
+      await SessionStore.clear();
       await prefs.remove('companyId');
       await prefs.remove('allowedCompanies');
       
@@ -364,10 +385,12 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
         setState(() => _isLoading = false);
       }
       
-      String errorMessage = _formatLoginError(e);
+      String errorMessage = e is DatabaseExpiredException
+          ? DatabaseExpiredException.message
+          : _formatLoginError(e);
 
       // Clear invalid session data
-      await prefs.remove('session_id');
+      await SessionStore.clear();
       await prefs.remove('companyId');
       await prefs.remove('allowedCompanies');
       
@@ -446,9 +469,9 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
       Map<String, dynamic> userData,
       Map<String, dynamic> availableFields,
       ) async {
-    await prefs.setString("session_id", session.id.toString());
+    await SessionStore.write(session.id.toString());
     await prefs.setString("username", _usernameController.text.trim());
-    await prefs.setString("password", _passwordController.text);
+    await PasswordStore.write(_passwordController.text);
     await prefs.setString("uri", widget.serverUrl);
     await prefs.setString("dbName", widget.database);
     await prefs.setString("database", widget.database);
@@ -516,7 +539,7 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
           ? (userData['marital']?.toString() ?? '')
           : ''
       ..profileImageBase64 = availableFields.containsKey('image_1920')
-          ? (userData['image_1920']?.toString() ?? '')
+          ? ImageUtils.base64Of(userData['image_1920'])
           : ''
       ..companyId = session.companyId.toString()
       ..dbName = widget.database
@@ -545,7 +568,7 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
       ..database = widget.database
       ..password = _passwordController.text
       ..userNameDisplay = userData['name']?.toString() ?? ''
-      ..profileImage = userData['image_1920']?.toString() ?? ''
+      ..profileImage = ImageUtils.base64Of(userData['image_1920'])
       ..accountIdentifier = '${_usernameController.text.trim()}@${widget.database}';
 
     try {

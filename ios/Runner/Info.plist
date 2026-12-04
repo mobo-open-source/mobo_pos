@@ -30,6 +30,23 @@
 	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- HTTPS is required everywhere except the user's own network, where
+		     on-premise Odoo servers are reached by IP address or .local name. -->
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>This app connects to your Odoo server on the local network.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>This app uses Face ID to unlock the app and protect your POS data.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>This app requires camera access to scan barcodes and take profile pictures.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>This app requires microphone access for video recording if needed.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>This app requires photo library access to select profile pictures.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -70,18 +87,5 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsArbitraryLoads</key>
-		<true/>
-		<key>NSAllowsArbitraryLoadsInWebContent</key>
-		<true/>
-	</dict>
-	<key>NSCameraUsageDescription</key>
-	<string>This app requires camera access to take profile pictures.</string>
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>This app requires photo library access to select profile pictures.</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>This app requires microphone access for video recording if needed.</string>
 </dict>
 </plist>
