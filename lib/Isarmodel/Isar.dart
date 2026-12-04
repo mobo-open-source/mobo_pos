@@ -21,8 +21,8 @@ class IsarService {
           DepartmentOptionSchema,
         ],
         directory: dir.path,
+        inspector: false,
       );
-
     }
     return _instance!;
   }

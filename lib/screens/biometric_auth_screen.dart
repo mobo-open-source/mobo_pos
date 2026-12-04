@@ -46,6 +46,17 @@ class _BiometricAuthScreenState extends State<BiometricAuthScreen> {
     });
 
     try {
+      final isAvailable = await BiometricService.isBiometricAvailable();
+      if (!isAvailable) {
+        _logger.warning('Device cannot authenticate; disabling app lock');
+        await BiometricService.setBiometricEnabled(false);
+        if (mounted) {
+          setState(() => _isAuthenticating = false);
+          widget.onAuthenticationSuccess?.call();
+        }
+        return;
+      }
+
       final success = await BiometricService.authenticateWithBiometrics(
           reason: 'Please authenticate to access the MOBO POS App');
 
