@@ -5,6 +5,8 @@ import 'package:video_player/video_player.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/password_store.dart';
+import '../services/session_store.dart';
 
 /// The application splash screen, which plays a branding video before navigating to the main flow.
 class SplashScreen extends StatefulWidget {
@@ -18,6 +20,7 @@ class _SplashScreenState extends State<SplashScreen>
     with TickerProviderStateMixin {
   VideoPlayerController? _videoController;
   bool _isVideoInitialized = false;
+  bool _hasNavigated = false;
 
   @override
   void initState() {
@@ -103,6 +106,11 @@ class _SplashScreenState extends State<SplashScreen>
 
   /// Navigates to the appropriate screen (Get Started or Init) after video completion or error.
   void _navigateToNextScreen() async {
+    // Video listener, fallback timer and error handler can all fire; only
+    // navigate once.
+    if (_hasNavigated) return;
+    _hasNavigated = true;
+
     // Restore system UI
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     
@@ -112,6 +120,13 @@ class _SplashScreenState extends State<SplashScreen>
       final hasSeenGetStarted = prefs.getBool('hasSeenGetStarted') ?? false;
       
       if (!hasSeenGetStarted) {
+        // First launch: drop any stale server/session data (e.g. restored from
+        // a backup) so the user starts at server address + database setup.
+        await prefs.clear();
+        // The keystore/Keychain can outlive an uninstall, so wipe it too.
+        await SessionStore.clearAll();
+        await PasswordStore.clearAll();
+        if (!mounted) return;
         Navigator.pushReplacementNamed(context, '/get_started');
       } else {
         Navigator.pushReplacementNamed(context, '/init');
@@ -142,12 +157,14 @@ class _SplashScreenState extends State<SplashScreen>
         children: [
           // Always show the video if initialized
           if (_isVideoInitialized && _videoController != null && _videoController!.value.isInitialized)
-            Container(
-              width: double.infinity,
-              height: double.infinity,
-              child: AspectRatio(
-                aspectRatio: _videoController!.value.aspectRatio,
-                child: VideoPlayer(_videoController!),
+            Positioned.fill(
+              child: FittedBox(
+                fit: BoxFit.cover,
+                child: SizedBox(
+                  width: _videoController!.value.size.width,
+                  height: _videoController!.value.size.height,
+                  child: VideoPlayer(_videoController!),
+                ),
               ),
             ),
           

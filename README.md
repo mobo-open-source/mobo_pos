@@ -50,7 +50,7 @@ Mobo POS is built using modern technologies to ensure reliability and performanc
 ##  Supported Odoo Versions
 
 Tested and verified on:
-- **Odoo version 14 - 19** (Community & Enterprise)
+- **Odoo version 14 - 20** (Community & Enterprise)
 
 ##  Getting Started
 

@@ -1,10 +1,11 @@
 import 'dart:convert';
-import 'dart:developer';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:odoo_rpc/odoo_rpc.dart';
+import '../services/session_store.dart';
+import '../services/password_store.dart';
 
 class CompanyProfileScreen extends StatefulWidget {
   const CompanyProfileScreen({super.key});
@@ -26,7 +27,6 @@ class _CompanyProfileScreenState extends State<CompanyProfileScreen> {
   }
 
   Future<void> _fetchCompanyProfile() async {
-    log("Fetching company profile data...");
     setState(() {
       isLoading = true;
       hasError = false;
@@ -36,7 +36,7 @@ class _CompanyProfileScreenState extends State<CompanyProfileScreen> {
       final prefs = await SharedPreferences.getInstance();
       final serverUrl = prefs.getString("uri");
       final dbName = prefs.getString("database");
-      final sessionId = prefs.getString("session_id");
+      final sessionId = (await SessionStore.read());
 
       if (serverUrl == null || dbName == null || sessionId == null) {
         throw Exception('Missing authentication data');
@@ -62,7 +62,7 @@ class _CompanyProfileScreenState extends State<CompanyProfileScreen> {
 
       // CRITICAL: Re-authenticate the client
       final username = prefs.getString("username");
-      final password = prefs.getString("password");
+      final password = (await PasswordStore.read());
       if (username != null && password != null) {
         await client.authenticate(dbName, username, password);
       }
@@ -100,21 +100,18 @@ class _CompanyProfileScreenState extends State<CompanyProfileScreen> {
       if (companyDetails != null && companyDetails.isNotEmpty) {
         final company = companyDetails[0];
         company['address'] = _formatAddress(company);
-        log("Company profile fetched successfully");
 
         setState(() {
           companyData = company;
           isLoading = false;
         });
       } else {
-        log("No company details found");
         setState(() {
           companyData = {};
           isLoading = false;
         });
       }
     } catch (e) {
-      log("Error fetching company profile: $e");
       setState(() {
         isLoading = false;
         hasError = true;
@@ -203,7 +200,6 @@ class _CompanyProfileScreenState extends State<CompanyProfileScreen> {
         ),
       );
     } catch (e) {
-      log("Error decoding logo_web: $e");
       return Container(
         width: 100,
         height: 100,
