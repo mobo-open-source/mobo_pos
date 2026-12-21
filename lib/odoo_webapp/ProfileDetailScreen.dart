@@ -4,17 +4,21 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:isar_community/isar.dart';
 import '../Isarmodel/user_profile.dart';
 import '../Isarmodel/Isar.dart';
 import 'package:mobo_pos/odoo_webapp/backend.dart';
 import '../ui/dialogs/app_dialogs.dart';
 import '../widgets/full_image_screen.dart';
+import '../services/auth_service.dart';
+import '../services/session_renewal.dart';
+import '../services/session_store.dart';
+import '../services/password_store.dart';
 
 class ProfileDetailScreen extends StatefulWidget {
   final Map<String, dynamic>? userData;
@@ -64,7 +68,6 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
     if (_userData == null || _userData!.isEmpty) {
       _loadUserDataFromCache();
     } else {
-      _debugPrintUserData();
       _updateControllers();
     }
   }
@@ -113,8 +116,7 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
             _isLoading = false;
           });
 
-          _debugPrintUserData();
-          _updateControllers();
+              _updateControllers();
         } else {
           setState(() => _isLoading = false);
         }
@@ -123,14 +125,6 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
       }
     } catch (e) {
       setState(() => _isLoading = false);
-    }
-  }
-
-  void _debugPrintUserData() {
-    if (_userData != null) {
-      _userData!.forEach((key, value) {
-      });
-    } else {
     }
   }
 
@@ -256,11 +250,12 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
     setState(() => _isSaving = true);
     _showLoadingDialog(context, 'Saving Changes');
 
+    var signedOut = false;
     try {
 
       // Get current session data
       final prefs = await SharedPreferences.getInstance();
-      final sessionId = prefs.getString('session_id');
+      final sessionId = (await SessionStore.read());
       final serverUrl = prefs.getString('uri');
       final dbName = prefs.getString('dbName');
       final userId = prefs.getString('userId');
@@ -284,12 +279,24 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
       final serverVersion = prefs.getString('serverVersion') ?? '';
       final companyIdStored = int.tryParse(prefs.getString('companyId') ?? '0');
 
-      if (sessionId == null || userIdInt == null || companyIdStored == null) {
+      if (userIdInt == null || companyIdStored == null) {
         throw Exception('Session expired. Please login again.');
       }
 
-      final session = OdooSession(
-        id: sessionId,
+      final username = prefs.getString("username");
+      final password = (await PasswordStore.read());
+      if (username == null || password == null) {
+        throw Exception('Missing session data. Please login again.');
+      }
+
+      // Reuses the stored session; a dead one is renewed, and a refused
+      // renewal signs the account out.
+      final client = await AuthService().getAuthenticatedClient(
+        url: serverUrl,
+        database: dbName,
+        username: username,
+        password: password,
+        sessionId: sessionId,
         userId: userIdInt,
         partnerId: partnerIdInt ?? 0,
         userLogin: userLogin,
@@ -297,20 +304,9 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
         userLang: userLang,
         userTz: userTz,
         isSystem: isSystem,
-        dbName: dbName,
         serverVersion: serverVersion,
         companyId: companyIdStored,
-        allowedCompanies: [],
       );
-
-      final client = OdooClient(serverUrl);
-
-      // CRITICAL: Re-authenticate the client
-      final username = prefs.getString("username");
-      final password = prefs.getString("password");
-      if (username != null && password != null) {
-        await client.authenticate(dbName, username, password);
-      }
 
       // Update user data in Odoo backend
       final userUpdates = <String, dynamic>{};
@@ -399,9 +395,12 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
         widget.onProfileUpdated!();
       }
     } catch (e) {
-      _showErrorSnackBar('Failed to save changes: $e');
+      // Signed out: the login screen says why, and has replaced this
+      // screen and its dialog.
+      signedOut = e is SessionRejectedException;
+      if (!signedOut) _showErrorSnackBar('Failed to save changes: $e');
     } finally {
-      if (mounted) {
+      if (mounted && !signedOut) {
         setState(() => _isSaving = false);
         Navigator.of(context).pop();
       }
@@ -692,14 +691,14 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
         return false;
       },
       child: Scaffold(
-        backgroundColor: isDark ? Colors.grey[900]! : Colors.grey[50]!,
+        backgroundColor: isDark ? Colors.grey[900]! : Colors.white,
         appBar: AppBar(
           title: Text(
             'Profile Details',
             style: TextStyle(
-              fontWeight: FontWeight.w500,
-              letterSpacing: 0.5,
+              fontWeight: FontWeight.bold,
               color: isDark ? Colors.white : Colors.black,
+              fontSize: 18,
             ),
           ),
           leading: IconButton(
@@ -750,15 +749,13 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
                     color:
                         _isEditMode
                             ? (isDark ? Colors.white : Colors.black)
-                            : isDark
-                            ? Colors.white
                             : const Color(0xFFC03355),
                   ),
                 ),
               ),
             ),
           ],
-          backgroundColor: isDark ? Colors.grey[900]! : Colors.grey[50]!,
+          backgroundColor: isDark ? Colors.grey[900]! : Colors.white,
           systemOverlayStyle:
               isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
         ),
@@ -909,6 +906,8 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
         Text(
           labelText,
           style: TextStyle(
+            fontFamily:
+                GoogleFonts.manrope(fontWeight: FontWeight.w400).fontFamily,
             color: isDark ? Colors.white70 : const Color(0xff7F7F7F),
           ),
         ),
@@ -958,7 +957,7 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
       child: Container(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(12),
-          color: isDark ? const Color(0xFF2A2A2A) : const Color(0xffF8FAFB),
+          color: isDark ? Colors.grey[850] : const Color(0xFFF2F4F6),
           border: Border.all(color: Colors.transparent, width: 1),
         ),
         child: Padding(
@@ -967,28 +966,25 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
             children: [
               HugeIcon(
                 icon: icon,
-                color: isDark ? Colors.white70 : const Color(0xff7F7F7F),
+                color: isDark ? Colors.white70 : Colors.black,
                 size: 20,
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
                   displayValue,
-                  style: TextStyle(
-                    color:
-                        displayValue == 'Not set'
-                            ? (isDark ? Colors.grey[500] : Colors.grey[500])
-                            : (isDark
-                                ? Colors.white70
-                                : const Color(0xff000000)),
-                    fontStyle:
-                        displayValue == 'Not set'
-                            ? FontStyle.italic
-                            : FontStyle.normal,
-                    fontSize: 14,
-                    height: 1.2,
-                    letterSpacing: 0.0,
-                  ),
+                  style:
+                      displayValue == 'Not set'
+                          ? TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w400,
+                            color: isDark ? Colors.white54 : Colors.grey[600],
+                          )
+                          : TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: isDark ? Colors.white : const Color(0xFF101010),
+                          ),
                 ),
               ),
             ],
@@ -1015,16 +1011,13 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
               Container(
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(12),
-                  color:
-                      isDark
-                          ? const Color(0xFF2A2A2A)
-                          : const Color(0xffF8FAFB),
+                  color: isDark ? Colors.grey[850] : const Color(0xFFF2F4F6),
                   border: Border.all(
                     color:
                         hasFocus
-                            ? Theme.of(context).primaryColor
-                            : Colors.transparent,
-                    width: 1,
+                            ? const Color(0xFFC03355)
+                            : (isDark ? Colors.grey[700]! : Colors.transparent),
+                    width: hasFocus ? 2 : 1,
                   ),
                 ),
                 child: Padding(
@@ -1036,8 +1029,7 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
                     children: [
                       HugeIcon(
                         icon: _getIconForField(labelText),
-                        color:
-                            isDark ? Colors.white70 : const Color(0xff7F7F7F),
+                        color: isDark ? Colors.white70 : Colors.black,
                         size: 20,
                       ),
                       const SizedBox(width: 12),
@@ -1048,13 +1040,9 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
                           validator: _getValidatorForField(labelText),
                           autovalidateMode: AutovalidateMode.onUserInteraction,
                           style: TextStyle(
-                            color:
-                                isDark
-                                    ? Colors.white70
-                                    : const Color(0xff000000),
-                            fontSize: 14,
-                            height: 1.2,
-                            letterSpacing: 0.0,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: isDark ? Colors.white : const Color(0xFF101010),
                           ),
                           decoration: InputDecoration(
                             border: InputBorder.none,
@@ -1067,18 +1055,15 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
                                     ? 'Enter $labelText'
                                     : null,
                             hintStyle: TextStyle(
-                              color:
-                                  isDark ? Colors.grey[500] : Colors.grey[500],
-                              fontStyle: FontStyle.italic,
-                              fontSize: 14,
-                              height: 1.2,
-                              letterSpacing: 0.0,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w400,
+                              color: isDark ? Colors.white54 : Colors.grey[600],
                             ),
                             isDense: true,
                             contentPadding: EdgeInsets.zero,
                             errorStyle: const TextStyle(height: 0, fontSize: 0),
                           ),
-                          cursorColor: isDark ? Colors.white70 : Colors.black87,
+                          cursorColor: const Color(0xFFC03355),
                         ),
                       ),
                     ],
@@ -1272,8 +1257,8 @@ class _ProfileDetailScreenState extends State<ProfileDetailScreen> {
                             ),
                           ],
                         ),
-                        child: const Icon(
-                          Icons.camera_alt,
+                        child: const HugeIcon(
+                          icon: HugeIcons.strokeRoundedCamera02,
                           color: Colors.white,
                           size: 18,
                         ),

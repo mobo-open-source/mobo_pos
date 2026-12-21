@@ -1,18 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:http/http.dart' as http;
-import 'package:http/io_client.dart';
+import '../core/utils/server_url_policy.dart';
+import '../core/network/device_user_agent.dart';
 
 /// Service for handling low-level network operations and database discovery.
 class NetworkService {
-  /// Returns a custom HTTP client that bypasses SSL certificate verification.
-  static http.BaseClient getClient() {
-    final httpClient = HttpClient()
-      ..badCertificateCallback =
-          (X509Certificate cert, String host, int port) => true;
-    return IOClient(httpClient);
-  }
-
   /// Fetches the list of available databases from the given Odoo server URL.
   Future<List<String>> fetchDatabaseList(String url) async {
     try {
@@ -24,15 +16,16 @@ class NetworkService {
       if (normalizedUrl.endsWith('/')) {
         normalizedUrl = normalizedUrl.substring(0, normalizedUrl.length - 1);
       }
+      if (ServerUrlPolicy.violation(normalizedUrl) != null) {
+        throw const InsecureServerException();
+      }
 
-      // Create custom HTTP client that bypasses SSL certificate verification
-      final httpClient = HttpClient()
-        ..badCertificateCallback =
-            (X509Certificate cert, String host, int port) => true;
+      final httpClient = HttpClient();
 
       final request =
           await httpClient.postUrl(Uri.parse('$normalizedUrl/web/database/list'));
       request.headers.set('Content-Type', 'application/json');
+      request.headers.set(HttpHeaders.userAgentHeader, DeviceUserAgent.value);
       request.write(
           jsonEncode({'jsonrpc': '2.0', 'method': 'call', 'params': {}, 'id': 1}));
 
@@ -46,9 +39,13 @@ class NetworkService {
         final data = (error is Map) ? error['data'] : null;
         final dataMessage =
             (data is Map) ? (data['message'] ?? '').toString() : '';
+        // How list_db = False answers: odoo.exceptions.AccessDenied, with
+        // its own message.
+        final dataName = (data is Map) ? (data['name'] ?? '').toString() : '';
 
         if (message.contains('Access Denied') ||
             dataMessage.contains('Access Denied') ||
+            dataName.endsWith('AccessDenied') ||
             message.contains('Forbidden')) {
           throw Exception('DATABASE_MANAGER_DISABLED');
         }

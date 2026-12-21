@@ -1,3 +1,4 @@
+import 'password_store.dart';
 import 'storage_service.dart';
 import '../Isarmodel/user_profile.dart';
 import '../Isarmodel/Isar.dart';
@@ -12,6 +13,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../Loginpage/login.dart';
 import '../core/navigation/global_keys.dart';
 import '../shared/widgets/snackbar.dart';
+import 'session_store.dart';
+import '../core/network/odoo_http_client.dart';
+import '../core/network/device_user_agent.dart';
 
 /// Thrown when the Odoo database a user is logging in to (or is already
 /// logged in to) has passed its subscription expiration date.
@@ -75,6 +79,7 @@ class DatabaseExpiry {
             'Content-Type': 'application/json',
             'Accept': 'application/json',
             'Cookie': 'session_id=$sessionId',
+            'User-Agent': DeviceUserAgent.value,
           },
           body: jsonEncode({
             'jsonrpc': '2.0',
@@ -139,7 +144,7 @@ class DatabaseExpiry {
     if (database.isEmpty || username.isEmpty) return false;
     OdooClient? client;
     try {
-      client = OdooClient(url);
+      client = OdooClient(url, httpClient: OdooHttpClient());
       final session = await client
           .authenticate(database, username, password)
           .timeout(const Duration(seconds: 15));
@@ -147,7 +152,6 @@ class DatabaseExpiry {
       if (expired) await markExpired(url, database);
       return expired;
     } catch (e) {
-      debugPrint('DatabaseExpiry: could not check $username@$database: $e');
       return false;
     } finally {
       client?.close();
@@ -235,7 +239,7 @@ class DatabaseExpiry {
     _enforcing = true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final sessionId = prefs.getString('session_id') ?? '';
+      final sessionId = (await SessionStore.read()) ?? '';
       final url = prefs.getString('uri') ?? '';
       final database = prefs.getString('database') ?? prefs.getString('dbName') ?? '';
       if (sessionId.isEmpty || url.isEmpty) return false;
@@ -283,6 +287,8 @@ class DatabaseExpiry {
     ]) {
       await prefs.remove(key);
     }
+    await SessionStore.clear();
+    await PasswordStore.clear();
     await prefs.setBool('isLoggedIn', false);
   }
 }

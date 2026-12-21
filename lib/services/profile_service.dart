@@ -3,6 +3,8 @@ import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth_service.dart';
+import 'session_store.dart';
+import 'password_store.dart';
 
 /// Data model representing a user profile with personal and company information.
 class Profile {
@@ -141,15 +143,14 @@ class ProfileService {
   int? companyId;
   String url = '';
 
-  /// Initializes the Odoo client for the current account, reusing its stored
-  /// session first and only falling back to password auth when that's stale
-  /// (see [AuthService.getAuthenticatedClient] — a plain password retry can
-  /// never succeed for a 2FA-enabled account and crashes rather than fails
-  /// cleanly, so it must not be attempted unconditionally here).
+  /// Initializes the Odoo client for the current account on its stored
+  /// session (see [AuthService.getAuthenticatedClient]: a session the server
+  /// has ended signs the account out, it is never replaced by a password
+  /// sign-in).
   Future<void> initializeClient() async {
     final prefs = await SharedPreferences.getInstance();
     url = prefs.getString('uri') ?? '';
-    final sessionId = prefs.getString('session_id') ?? '';
+    final sessionId = (await SessionStore.read()) ?? '';
     final dbName = prefs.getString('dbName') ?? '';
     final userIdStr = prefs.getString('userId') ?? '0';
     final partnerIdStr = prefs.getString('partnerId') ?? '0';
@@ -158,7 +159,7 @@ class ProfileService {
     if (url.isEmpty || sessionId.isEmpty) return;
 
     final username = prefs.getString('username') ?? '';
-    final password = prefs.getString('password') ?? '';
+    final password = (await PasswordStore.read()) ?? '';
     final authLogin = prefs.getString('userLogin') ?? username;
 
     userId = int.tryParse(userIdStr);
@@ -179,7 +180,6 @@ class ProfileService {
       isSystem: prefs.getBool('isSystem') ?? false,
       serverVersion: prefs.getString('serverVersion') ?? '',
       companyId: int.tryParse(companyIdStr) ?? 1,
-      twoFactorRequired: prefs.getBool('twoFactorRequired') ?? false,
     );
   }
 
@@ -199,7 +199,7 @@ class ProfileService {
       final p = await SharedPreferences.getInstance();
       final dbName = p.getString('dbName');
       final username = p.getString('userLogin');
-      final password = p.getString('password');
+      final password = (await PasswordStore.read());
 
       if (dbName == null || username == null || password == null) return [];
 
@@ -264,7 +264,7 @@ class ProfileService {
     final p = await SharedPreferences.getInstance();
     final dbName = p.getString('dbName');
     final username = p.getString('userLogin');
-    final password = p.getString('password');
+    final password = (await PasswordStore.read());
 
     if (dbName == null || username == null || password == null) return false;
 

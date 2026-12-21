@@ -1,10 +1,12 @@
 import 'dart:convert';
-import 'dart:developer';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:odoo_rpc/odoo_rpc.dart';
+import '../services/auth_service.dart';
+import '../services/session_renewal.dart';
+import '../services/session_store.dart';
+import '../services/password_store.dart';
 
 class CompanyProfileScreen extends StatefulWidget {
   const CompanyProfileScreen({super.key});
@@ -26,7 +28,6 @@ class _CompanyProfileScreenState extends State<CompanyProfileScreen> {
   }
 
   Future<void> _fetchCompanyProfile() async {
-    log("Fetching company profile data...");
     setState(() {
       isLoading = true;
       hasError = false;
@@ -36,39 +37,37 @@ class _CompanyProfileScreenState extends State<CompanyProfileScreen> {
       final prefs = await SharedPreferences.getInstance();
       final serverUrl = prefs.getString("uri");
       final dbName = prefs.getString("database");
-      final sessionId = prefs.getString("session_id");
+      final sessionId = (await SessionStore.read());
 
       if (serverUrl == null || dbName == null || sessionId == null) {
         throw Exception('Missing authentication data');
       }
 
-      // Create session from stored data
-      final session = OdooSession(
-        id: sessionId,
+      final username = prefs.getString("username");
+      final password = (await PasswordStore.read());
+      if (username == null || password == null) {
+        throw Exception('Missing authentication data');
+      }
+      final companyId = int.parse(prefs.getString("companyId") ?? "1");
+
+      // Reuses the stored session; a dead one is renewed, and a refused
+      // renewal signs the account out.
+      final client = await AuthService().getAuthenticatedClient(
+        url: serverUrl,
+        database: dbName,
+        username: username,
+        password: password,
+        sessionId: sessionId,
         userId: int.parse(prefs.getString("userId") ?? "1"),
         partnerId: int.parse(prefs.getString("partnerId") ?? "1"),
-        userLogin: prefs.getString("userLogin") ?? "",
-        userName: prefs.getString("userName") ?? "",
+        userLogin: prefs.getString("userLogin"),
+        userName: prefs.getString("userName"),
         userLang: prefs.getString("userLang") ?? "en_US",
         userTz: prefs.getString("userTz") ?? "UTC",
         isSystem: prefs.getBool("isSystem") ?? false,
-        dbName: dbName,
         serverVersion: prefs.getString("serverVersion") ?? "16.0",
-        companyId: int.parse(prefs.getString("companyId") ?? "1"),
-        allowedCompanies: [],
+        companyId: companyId,
       );
-
-      final client = OdooClient(serverUrl, );
-
-      // CRITICAL: Re-authenticate the client
-      final username = prefs.getString("username");
-      final password = prefs.getString("password");
-      if (username != null && password != null) {
-        await client.authenticate(dbName, username, password);
-      }
-
-      // Get company ID from session
-      final companyId = session.companyId;
       
       final companyDetails = await client.callKw({
         'model': 'res.company',
@@ -100,21 +99,20 @@ class _CompanyProfileScreenState extends State<CompanyProfileScreen> {
       if (companyDetails != null && companyDetails.isNotEmpty) {
         final company = companyDetails[0];
         company['address'] = _formatAddress(company);
-        log("Company profile fetched successfully");
 
         setState(() {
           companyData = company;
           isLoading = false;
         });
       } else {
-        log("No company details found");
         setState(() {
           companyData = {};
           isLoading = false;
         });
       }
     } catch (e) {
-      log("Error fetching company profile: $e");
+      // Signed out: the login screen says why.
+      if (e is SessionRejectedException || !mounted) return;
       setState(() {
         isLoading = false;
         hasError = true;
@@ -203,7 +201,6 @@ class _CompanyProfileScreenState extends State<CompanyProfileScreen> {
         ),
       );
     } catch (e) {
-      log("Error decoding logo_web: $e");
       return Container(
         width: 100,
         height: 100,

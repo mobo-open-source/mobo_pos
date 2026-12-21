@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 /// Service for handling Odoo account password resets via the web login flow.
@@ -25,7 +24,13 @@ class ResetPasswordService {
         login,
       );
 
-      if (webFlowResult['success'] == true) {
+      // Every reset POST makes Odoo issue a NEW token and invalidates the
+      // one in any earlier email. Once the form POST has reached the server,
+      // never fall through to the fallbacks below (they POST again and would
+      // leave the user with an email whose link is already "invalid or
+      // expired").
+      if (webFlowResult['success'] == true ||
+          webFlowResult['posted'] == true) {
         return webFlowResult;
       }
 
@@ -530,14 +535,11 @@ class ResetPasswordService {
 
       final Map<String, String> cookies = {};
 
-      final initialGet = await _getFollowingRedirects(
+      await _getFollowingRedirects(
         database.isNotEmpty ? '$loginUrl?db=$database' : loginUrl,
         cookies,
       );
 
-      debugPrint(
-        '[ResetPassword] initialGet final statusCode=${initialGet.statusCode}',
-      );
 
       final resetGet = await _getFollowingRedirects(
         '$resetUrl?redirect=/web/login$dbQuery',
@@ -545,9 +547,6 @@ class ResetPasswordService {
         referer: '$loginUrl?redirect=/web/login$dbQuery',
       );
 
-      debugPrint(
-        '[ResetPassword] resetGet final statusCode=${resetGet.statusCode}',
-      );
 
       if (resetGet.statusCode != 200) {
         return {
@@ -566,11 +565,6 @@ class ResetPasswordService {
       formData['login'] = login;
       formData['redirect'] = '/web/login';
 
-      debugPrint(
-        '[ResetPassword] resetGet.statusCode=${resetGet.statusCode} '
-        'csrfToken=${csrfToken == null ? 'NOT FOUND' : 'found (${csrfToken.length} chars)'} '
-        'formData keys=${formData.keys.toList()}',
-      );
 
       final postHeaders = {
         'Content-Type': 'application/x-www-form-urlencoded',
@@ -603,49 +597,34 @@ class ResetPasswordService {
         postClient.close();
       }
 
-      debugPrint(
-        '[ResetPassword] postResponse.statusCode=${postResponse.statusCode} '
-        'body(first 500 chars)=${postResponse.body.substring(0, postResponse.body.length < 500 ? postResponse.body.length : 500)}',
-      );
 
-      if (postResponse.statusCode == 400 &&
-          postResponse.body.toLowerCase().contains('no account found')) {
-        return {
-          'success': false,
-          'message': 'No user found with this email address.',
-        };
+      const sent = {
+        'success': true,
+        'posted': true,
+        'message':
+            'Password reset email sent successfully. Please check your email for reset instructions.',
+      };
+      const notFound = {
+        'success': false,
+        'posted': true,
+        'message': 'No user found with this email address.',
+      };
+
+      final postBody = postResponse.body.toLowerCase();
+      final accountMissing = postBody.contains('no account found');
+
+      if (postResponse.statusCode == 400 && accountMissing) {
+        return notFound;
       }
 
       if (postResponse.statusCode == 302 || postResponse.statusCode == 303) {
-        return {
-          'success': true,
-          'message':
-              'Password reset email sent successfully. Please check your email for reset instructions.',
-        };
+        return sent;
       }
 
       if (postResponse.statusCode == 200) {
-        final body = postResponse.body.toLowerCase();
-        if (_containsSuccessIndicators(body)) {
-          return {
-            'success': true,
-            'message':
-                'Password reset email sent successfully. Please check your email for reset instructions.',
-          };
-        }
-        if (body.contains('no account found') ||
-            _containsErrorIndicators(body)) {
-          return {
-            'success': false,
-            'message': 'No user found with this email address.',
-          };
-        }
-
-        return {
-          'success': true,
-          'message':
-              'Password reset email sent successfully. Please check your email for reset instructions.',
-        };
+        // Only an explicit "no account found" is a failure; a generic word
+        // like "error" appears in any Odoo page (scripts, templates).
+        return accountMissing ? notFound : sent;
       }
 
       return {
@@ -654,7 +633,6 @@ class ResetPasswordService {
             'Unable to reset password automatically. Please try again later or contact your administrator.',
       };
     } catch (e) {
-      debugPrint('[ResetPassword] exception in _tryWebInterfaceReset: $e');
       return {
         'success': false,
         'message':
@@ -721,10 +699,6 @@ class ResetPasswordService {
         cookies.addAll(_parseCookies(setCookie));
       }
 
-      debugPrint(
-        '[ResetPassword] GET $currentUrl -> ${response.statusCode}'
-        '${response.statusCode >= 300 && response.statusCode < 400 ? ' Location=${response.headers['location']}' : ''}',
-      );
 
       if (response.statusCode < 300 || response.statusCode >= 400) {
         return response;

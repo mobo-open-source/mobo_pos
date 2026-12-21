@@ -1,4 +1,5 @@
 import '../services/database_expiry.dart';
+import 'pos_popup_screen.dart';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:isolate';
@@ -24,11 +25,18 @@ import 'package:shimmer/shimmer.dart';
 import '../Isarmodel/Isar.dart';
 import 'profile.dart';
 import '../Loginpage/server_setup_screen.dart';
-import '../Loginpage/two_factor_authentication.dart';
 import '../core/two_factor_auth.dart';
 import '../services/review_service.dart';
+import '../services/session_renewal.dart';
 import '../core/image_utils.dart';
 import '../core/utils/odoo_url.dart';
+import '../core/utils/session_expired_watch.dart';
+import '../services/session_store.dart';
+import '../services/password_store.dart';
+import '../services/storage_service.dart';
+import '../shared/widgets/dialogs/app_update_alert.dart';
+import '../core/network/odoo_http_client.dart';
+import '../core/network/device_user_agent.dart';
 
 class WebViewApp extends StatefulWidget {
   const WebViewApp({Key? key}) : super(key: key);
@@ -67,7 +75,6 @@ const String _colorSchemeCookieHookJs = """
   });
 })();
 """;
-
 
 // Newer Odoo POS bundles use the ES2024 Set methods (difference/union/
 // intersection/...) to diff IndexedDB tables for their offline order/product
@@ -149,6 +156,8 @@ class _WebViewAppState extends State<WebViewApp> {
   double loadingProgress = 0.0;
   String? dbName;
   bool _isLoadingProfilePicture = false;
+  bool _renewingSession = false;
+  DateTime? _lastRenewal;
   // Safety net for the loading overlay: onLoadStart/onLoadStop are expected
   // to pair up, but a WebView navigation event that starts a load without a
   // matching "finished" callback (e.g. a client-side redirect the WebView
@@ -174,21 +183,16 @@ class _WebViewAppState extends State<WebViewApp> {
     try {
       final prefs = await SharedPreferences.getInstance();
       var serverUrl = prefs.getString("uri");
-      var sessionId = prefs.getString("session_id");
+      var sessionId = (await SessionStore.read());
       var partnerId = prefs.getString("partnerId");
       var dbName = prefs.getString("dbName");
       var username = prefs.getString("username");
-      var userLogin = prefs.getString("userLogin");
-      var password = prefs.getString("password");
-
-      var authLogin = userLogin ?? username;
 
       if (serverUrl == null ||
           sessionId == null ||
           partnerId == null ||
           dbName == null ||
-          username == null ||
-          password == null) {
+          username == null) {
         return;
       }
 
@@ -207,21 +211,19 @@ class _WebViewAppState extends State<WebViewApp> {
         allowedCompanies: [],
       );
 
-      var client = OdooClient(serverUrl);
-
-      // CRITICAL: Re-authenticate the client
-      if (authLogin == null) return;
-      await client.authenticate(dbName, authLogin, password);
-
-      final response = await client.callKw({
-        'model': 'res.partner',
-        'method': 'read',
-        'args': [
-          [int.parse(partnerId)],
-          ['image_1920'],
-        ],
-        'kwargs': {},
-      });
+      final response = await SessionRenewal.withSession(
+        serverUrl,
+        session,
+        (client) => client.callKw({
+          'model': 'res.partner',
+          'method': 'read',
+          'args': [
+            [int.parse(partnerId)],
+            ['image_1920'],
+          ],
+          'kwargs': {},
+        }),
+      );
 
       if (response.isNotEmpty) {
         final imageData = ImageUtils.base64Of(response[0]['image_1920']);
@@ -235,8 +237,6 @@ class _WebViewAppState extends State<WebViewApp> {
           } else {}
         }
       }
-
-      client.close();
     } catch (e) {
       if (mounted) {}
     }
@@ -258,7 +258,7 @@ class _WebViewAppState extends State<WebViewApp> {
         return;
       }
 
-      final sessionId = prefs.getString('session_id');
+      final sessionId = (await SessionStore.read());
       final userIdInt = int.tryParse(prefs.getString('userId') ?? '0');
       final partnerIdInt = int.tryParse(prefs.getString('partnerId') ?? '0');
       final companyIdStored = int.tryParse(prefs.getString('companyId') ?? '0');
@@ -289,7 +289,11 @@ class _WebViewAppState extends State<WebViewApp> {
       // this widget's state and doesn't carry over to the next one. The
       // webview is already using this exact session, so there's no need to
       // authenticate again at all.
-      final client = OdooClient(serverUrl, sessionId: session);
+      final client = OdooClient(
+        serverUrl,
+        sessionId: session,
+        httpClient: OdooHttpClient(),
+      );
       try {
         final response = await client.callKw({
           'model': 'res.users',
@@ -404,7 +408,7 @@ class _WebViewAppState extends State<WebViewApp> {
         if (window.__moboHideInstallAppObserver) return;
         function hide() {
           document.querySelectorAll('.dropdown-item, .o-dropdown-item, [role="menuitem"]').forEach(function(el) {
-            if (el.textContent && el.textContent.trim() === 'Install App') {
+            if (el.textContent && /install\\s*app/i.test(el.textContent)) {
               el.style.display = 'none';
             }
           });
@@ -425,7 +429,7 @@ class _WebViewAppState extends State<WebViewApp> {
     });
     final prefs = await SharedPreferences.getInstance();
     var serverUrl = prefs.getString("uri");
-    var session_id = prefs.getString("session_id");
+    var session_id = (await SessionStore.read());
     var pos_id = prefs.getInt("pos_id");
     var dbName = prefs.getString("dbName");
 
@@ -447,8 +451,8 @@ class _WebViewAppState extends State<WebViewApp> {
 
     String completeUrl = '$serverUrl/web';
     String pos_url =
-        '${serverUrl!.replaceAll(RegExp(r'/+$'), '')}/pos/ui?config_id=$pos_id';
-    Uri hostUrl = Uri.parse(serverUrl!);
+        '${serverUrl.replaceAll(RegExp(r'/+$'), '')}/pos/ui?config_id=$pos_id';
+    Uri hostUrl = Uri.parse(serverUrl);
     String domain_host = hostUrl.host;
 
     setState(() {
@@ -468,6 +472,7 @@ class _WebViewAppState extends State<WebViewApp> {
         headers: {
           'Cookie': 'session_id=$sessionID',
           'Content-Type': 'application/json',
+          'User-Agent': DeviceUserAgent.value,
         },
       );
 
@@ -493,7 +498,9 @@ class _WebViewAppState extends State<WebViewApp> {
         value: scheme,
         path: '/',
         expiresDate:
-            DateTime.now().add(const Duration(days: 365)).millisecondsSinceEpoch,
+            DateTime.now()
+                .add(const Duration(days: 365))
+                .millisecondsSinceEpoch,
         isHttpOnly: false,
       );
       await InAppWebViewController.clearAllCache();
@@ -517,6 +524,32 @@ class _WebViewAppState extends State<WebViewApp> {
       cookieManager = CookieManager.instance();
       final expiresDate =
           DateTime.now().add(Duration(days: 3)).millisecondsSinceEpoch;
+
+      // After switching/adding an account, the WebView cookie jar still
+      // holds the previous account's cookies. On iOS a session_id with
+      // different attributes (host-only vs domain, HttpOnly set by Odoo) is
+      // kept alongside the new one instead of being replaced, and stale
+      // Odoo cookies such as `cids` (the old user's company ids) make the
+      // server reject the POS for the new user. Drop every cookie of the old
+      // session first, keeping only the app's own theme cookie.
+      try {
+        final existing = await cookieManager.getCookies(url: WebUri(posUrl));
+        final stale = existing.any(
+          (c) => c.name == 'session_id' && c.value != sessionID,
+        );
+        if (stale) {
+          for (final c in existing) {
+            if (c.name == 'pos_color_scheme') continue;
+            await cookieManager.deleteCookie(
+              url: WebUri(posUrl),
+              name: c.name,
+              domain: c.domain,
+              path: c.path ?? '/',
+            );
+          }
+        }
+      } catch (e) {
+      }
 
       await cookieManager.setCookie(
         url: WebUri(posUrl),
@@ -577,11 +610,20 @@ class _WebViewAppState extends State<WebViewApp> {
       await cookieManager.deleteAllCookies();
       await InAppWebViewController.clearAllCache();
 
-      final client = OdooClient(account['serverAddress']!);
-      final response = await client.authenticate(
-        account['database']!,
-        account['username']!,
-        account['password']!,
+      final client = OdooClient(
+        account['serverAddress']!,
+        httpClient: OdooHttpClient(),
+      );
+      final response = await SessionRenewal.renew(
+        client,
+        database: account['database']!,
+        login: account['username']!,
+        password: account['password']!,
+        account: RefusedAccount(
+          url: account['serverAddress']!,
+          database: account['database']!,
+          username: account['username']!,
+        ),
       );
       if (await DatabaseExpiry.isExpired(
         serverUrl: account['serverAddress']!,
@@ -595,9 +637,9 @@ class _WebViewAppState extends State<WebViewApp> {
       }
       final prefs = await SharedPreferences.getInstance();
 
-      await prefs.setString("session_id", response.id);
+      await SessionStore.write(response.id);
       await prefs.setString("username", account['username']!);
-      await prefs.setString("password", account['password']!);
+      await PasswordStore.write(account['password']!);
       await prefs.setString("uri", account['serverAddress']!);
       await prefs.setString("dbName", account['database']!);
       await prefs.setBool("logoutAction", true);
@@ -631,11 +673,11 @@ class _WebViewAppState extends State<WebViewApp> {
         );
       }
     } catch (e) {
+      // Signed out: the login screen says why.
+      if (e is SessionRejectedException) return;
       if (mounted) {
         Navigator.pop(context);
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(
+        ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               e is DatabaseExpiredException
@@ -651,13 +693,17 @@ class _WebViewAppState extends State<WebViewApp> {
   Future<List<Map<String, String>>> _getSignedAccountsWithCredentials() async {
     final isar = await IsarService.instance;
     final accounts = await isar.signedAccounts.where().findAll();
+    final passwords = await PasswordStore.readIsarPasswords();
     final accountDetails =
         accounts
             .map(
               (account) => {
                 'account': account.accountKey ?? '',
                 'username': account.username ?? '',
-                'password': account.password ?? '',
+                'password':
+                    passwords[account.accountKey ??
+                        '${account.username ?? ''}@${account.database ?? ''}'] ??
+                    '',
                 'serverAddress': account.serverAddress ?? '',
                 'database': account.database ?? '',
                 'userNameDisplay':
@@ -670,47 +716,80 @@ class _WebViewAppState extends State<WebViewApp> {
     return accountDetails;
   }
 
-  /// Called when the webview detects the current account's session has
-  /// died. For a 2FA-enabled account this doesn't mean the account itself is
-  /// gone — a password-only reauth can never work for it, but a fresh TOTP
-  /// challenge will — so instead of [handleLogout]'s full destructive logout
-  /// (removing the account, deleting its local profile, bouncing to server
-  /// setup), silently hand off to [TwoFactorAuthPage] with the saved
-  /// credentials already in hand, matching mobo FullSuite's
-  /// `_attemptSilentRelogin` recovery. Falls back to the full logout when
-  /// that's not applicable (not a 2FA account, missing credentials, a 2FA
-  /// flow is already running for this server, or the handoff is looping).
-  Future<void> _handleDeadSession({
-    required bool twoFactorRequired,
-    required String serverUrl,
-    required String? dbName,
-    required String? username,
-    required String? password,
-  }) async {
-    if (twoFactorRequired &&
-        TwoFactorAuth.activeServer != serverUrl &&
-        dbName != null &&
-        username != null &&
-        password != null &&
-        TwoFactorAuth.registerReloginHandoff()) {
+  /// The web view's session is gone: Odoo sent it to its login page or
+  /// database selector (e.g. after the server's database changed), or the
+  /// POS root no longer has a user.
+  ///
+  /// Asks the server whether the session is still alive: a live one (the
+  /// web view only lost its cookie, or holds an id Odoo rotated away) is
+  /// put back and the POS reloaded. When the server has ended it,
+  /// [SessionRenewal] signs the account out to the login screen; the saved
+  /// password is never used to sign in again. A server that can't be
+  /// reached keeps the session.
+  Future<void> _handleDeadSession() async {
+    // A two-factor sign-in for this server is completed in its own page.
+    if (_renewingSession || TwoFactorAuth.activeServer == serverUrl) return;
+    _renewingSession = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final sessionId = await SessionStore.read() ?? '';
+      final last = _lastRenewal;
+      // A live session dropped again within a minute won't last either.
+      final looping =
+          last != null &&
+          DateTime.now().difference(last) < const Duration(minutes: 1);
+      if (sessionId.isEmpty || looping) {
+        await SessionRenewal.signOut();
+        return;
+      }
+      final live = await SessionRenewal.confirmSession(
+        url: serverUrl,
+        sessionId: sessionId,
+        userId: int.tryParse(prefs.getString('userId') ?? '') ?? 0,
+      );
+      _lastRenewal = DateTime.now();
+      sessionID = live;
+      isInitialLoad = true;
+      await setCookieHeader();
+    } on SessionRejectedException {
+      // Signed out: the login screen says why.
+    } catch (_) {
       if (mounted) {
-        await Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(
-            builder:
-                (_) => TwoFactorAuthPage(
-                  serverUrl: serverUrl,
-                  database: dbName,
-                  username: username,
-                  password: password,
-                  onSuccessRouteName: '/backend',
-                ),
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Unable to reach the server. Please check your connection.',
+            ),
           ),
-          (route) => false,
         );
       }
-      return;
+    } finally {
+      _renewingSession = false;
     }
-    await handleLogout();
+  }
+
+  /// Checks the session after Odoo answered a POS call with "404 Not Found",
+  /// as it does once a changed `db_name` has moved the server to another
+  /// database.
+  ///
+  /// When the server has ended the session, [SessionRenewal] signs the
+  /// account out to the login screen. A live session (a real missing page)
+  /// or a server that can't be reached is left to Odoo's own dialog.
+  Future<void> _checkSessionAfterNotFound() async {
+    if (_renewingSession || TwoFactorAuth.activeServer == serverUrl) return;
+    final sessionId = await SessionStore.read() ?? '';
+    if (sessionId.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    try {
+      sessionID = await SessionRenewal.confirmSession(
+        url: serverUrl,
+        sessionId: sessionId,
+        userId: int.tryParse(prefs.getString('userId') ?? '') ?? 0,
+      );
+    } catch (_) {
+      // Signed out (the login screen says why), or the server can't be
+      // reached.
+    }
   }
 
   Future<void> handleLogout() async {
@@ -745,6 +824,17 @@ class _WebViewAppState extends State<WebViewApp> {
             .accountIdentifierEqualTo(accountKey)
             .deleteAll();
       });
+
+      final userId = int.tryParse(prefs.getString("userId") ?? '') ?? 0;
+      await StorageService().removeAccount({
+        'userId': userId,
+        'uri': serverUrl,
+        'dbName': database,
+      });
+      await PasswordStore.removeAccount(
+        isarKey: accountKey,
+        savedAccountKey: '$userId|$serverUrl|$database',
+      );
 
       await clearCookies();
       await clearSharedPref();
@@ -867,9 +957,9 @@ class _WebViewAppState extends State<WebViewApp> {
   Future<void> clearSharedPref() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.remove('session_id');
+      await SessionStore.clear();
       await prefs.remove('username');
-      await prefs.remove('password');
+      await PasswordStore.clear();
       await prefs.remove('logoutAction');
       await prefs.remove('userId');
       await prefs.remove('userLogin');
@@ -888,8 +978,14 @@ class _WebViewAppState extends State<WebViewApp> {
     } catch (e) {}
   }
 
+  /// The page under the update dialog, which shows once the store has a
+  /// newer version.
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      AppUpdateAlert(child: _buildPage(context));
+
+  /// The page itself.
+  Widget _buildPage(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return WillPopScope(
       onWillPop: () async {
@@ -899,58 +995,68 @@ class _WebViewAppState extends State<WebViewApp> {
       child: Scaffold(
         appBar: AppBar(
           actions: [
-            IconButton(
-              onPressed: () async {
-                await Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder:
-                        (context) => ProfilePage(
-                          onProfilePictureUpdated: _updateProfilePicture,
+            // Hidden while the POS page is still loading; it appears once the
+            // WebView has finished loading.
+            if (!isLoading && !_isLoggingOut)
+              IconButton(
+                onPressed: () async {
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder:
+                          (context) => ProfilePage(
+                            profileImageBytes: profilePictureBytes,
+                            onProfilePictureUpdated: _updateProfilePicture,
+                          ),
+                    ),
+                  );
+                  _refreshWebProfile();
+                },
+                icon:
+                    profilePictureBytes != null
+                        ? Container(
+                          width: 32,
+                          height: 32,
+                          decoration: const BoxDecoration(
+                            shape: BoxShape.circle,
+                          ),
+                          child: ClipOval(
+                            child:
+                                (profilePictureBytes != null &&
+                                        ImageUtils.isValidImage(
+                                          profilePictureBytes,
+                                        ))
+                                    ? ImageUtils.memory(
+                                      profilePictureBytes!,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (
+                                        context,
+                                        error,
+                                        stackTrace,
+                                      ) {
+                                        return Icon(
+                                          Icons.person,
+                                          color:
+                                              isDark
+                                                  ? Colors.grey[300]
+                                                  : Colors.grey[700],
+                                        );
+                                      },
+                                    )
+                                    : Icon(
+                                      Icons.person,
+                                      color:
+                                          isDark
+                                              ? Colors.grey[300]
+                                              : Colors.grey[700],
+                                    ),
+                          ),
+                        )
+                        : Icon(
+                          Icons.person,
+                          color: isDark ? Colors.grey[300] : Colors.grey[700],
                         ),
-                  ),
-                );
-                _refreshWebProfile();
-              },
-              icon:
-                  profilePictureBytes != null
-                      ? Container(
-                        width: 32,
-                        height: 32,
-                        decoration: const BoxDecoration(shape: BoxShape.circle),
-                        child: ClipOval(
-                          child:
-                              (profilePictureBytes != null &&
-                                      ImageUtils.isValidImage(
-                                        profilePictureBytes,
-                                      ))
-                                  ? ImageUtils.memory(
-                                    profilePictureBytes!,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (context, error, stackTrace) {
-                                      return Icon(
-                                        Icons.person,
-                                        color:
-                                            isDark
-                                                ? Colors.grey[300]
-                                                : Colors.grey[700],
-                                      );
-                                    },
-                                  )
-                                  : Icon(
-                                    Icons.person,
-                                    color:
-                                        isDark
-                                            ? Colors.grey[300]
-                                            : Colors.grey[700],
-                                  ),
-                        ),
-                      )
-                      : Icon(
-                        Icons.person,
-                        color: isDark ? Colors.grey[300] : Colors.grey[700],
-                      ),
-            ),
+              ),
           ],
           // Matches the app's own theme (see ThemeProvider), not the
           // WebView content's color scheme.
@@ -974,6 +1080,12 @@ class _WebViewAppState extends State<WebViewApp> {
                   supportMultipleWindows: true,
                   useOnDownloadStart: true,
                   useShouldOverrideUrlLoading: true,
+                  // The POS beeps (Audio.play) when a barcode adds a product.
+                  // A camera/scanner scan isn't a user tap, so iOS WKWebView
+                  // blocks that audio unless gesture-gating is off; inline
+                  // playback keeps it from going fullscreen.
+                  mediaPlaybackRequiresUserGesture: false,
+                  allowsInlineMediaPlayback: true,
                 ),
                 initialUserScripts: UnmodifiableListView<UserScript>([
                   UserScript(
@@ -984,12 +1096,19 @@ class _WebViewAppState extends State<WebViewApp> {
                     source: _colorSchemeCookieHookJs,
                     injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
                   ),
+                  UserScript(
+                    source: sessionExpiredWatchScript,
+                    injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+                  ),
                 ]),
                 // Fallback for a real (non-blob) download URL, in case
                 // anything else in the POS ever triggers one directly -
                 // hand it to the system browser/download manager, since
                 // this WebView has no download UI of its own.
-                onDownloadStartRequest: (controller, downloadStartRequest) async {
+                onDownloadStartRequest: (
+                  controller,
+                  downloadStartRequest,
+                ) async {
                   try {
                     await launchUrl(
                       Uri.parse(downloadStartRequest.url.toString()),
@@ -1005,8 +1124,33 @@ class _WebViewAppState extends State<WebViewApp> {
                 // native backend (Shop list) screen instead.
                 shouldOverrideUrlLoading: (controller, action) async {
                   final target = action.request.url?.toString() ?? '';
+                  // Odoo sends a session it dropped (e.g. its database
+                  // changed) to the database selector.
+                  if (action.isForMainFrame &&
+                      isOdooDatabaseSelectorUrl(target)) {
+                    unawaited(_handleDeadSession());
+                    return NavigationActionPolicy.CANCEL;
+                  }
                   if (action.isForMainFrame && isOdooBackendUrl(target)) {
                     _leavePosForBackend();
+                    return NavigationActionPolicy.CANCEL;
+                  }
+                  // A same-server page that is neither the POS, the backend
+                  // nor the login page (e.g. an invoice report the POS
+                  // navigates to) would make onLoadStart think the user left
+                  // the POS. Show it in a popup screen instead.
+                  final uri = Uri.tryParse(target);
+                  final server = Uri.tryParse('${serverUrl ?? ''}');
+                  if (action.isForMainFrame &&
+                      uri != null &&
+                      (uri.scheme == 'http' || uri.scheme == 'https') &&
+                      server != null &&
+                      uri.host == server.host &&
+                      !_isPosUiUrl(target) &&
+                      !isOdooLoginUrl(target) &&
+                      uri.path.replaceAll('/', '').isNotEmpty) {
+                    final u = action.request.url;
+                    if (u != null) _openPopup(u);
                     return NavigationActionPolicy.CANCEL;
                   }
                   return NavigationActionPolicy.ALLOW;
@@ -1015,6 +1159,23 @@ class _WebViewAppState extends State<WebViewApp> {
                   final url = createWindowAction.request.url;
                   if (url != null && isOdooBackendUrl(url.toString())) {
                     _leavePosForBackend();
+                    return false;
+                  }
+                  // "Install App" (PWA add-to-home-screen) makes no sense in
+                  // this app, and the system browser has no session/db, so it
+                  // only ever showed Odoo's "Not Found" page. Swallow it.
+                  if (url != null && url.toString().contains('/scoped_app')) {
+                    return false;
+                  }
+                  // Payment/invoice pages (and any other http(s) link) open
+                  // in an in-app screen, not the system browser: the system browser has no
+                  // session/db cookie, so a multi-db server answers "Not
+                  // Found - No database is selected". Only the PWA install
+                  // helper needs a real browser.
+                  if (url != null &&
+                      (url.scheme == 'http' || url.scheme == 'https') &&
+                      !url.toString().contains('/scoped_app')) {
+                    await _openPopup(url);
                     return false;
                   }
                   // PWA "Add to Home Screen" only works in a real browser
@@ -1043,29 +1204,46 @@ class _WebViewAppState extends State<WebViewApp> {
                       needed.add(Permission.microphone);
                     }
                   }
-                  final statuses = needed.isNotEmpty
-                      ? await needed.request()
-                      : <Permission, PermissionStatus>{};
-                  final granted = request.resources.where((r) {
-                    if (r == PermissionResourceType.CAMERA) {
-                      return statuses[Permission.camera]?.isGranted ?? false;
-                    }
-                    if (r == PermissionResourceType.MICROPHONE) {
-                      return statuses[Permission.microphone]?.isGranted ??
-                          false;
-                    }
-                    return true;
-                  }).toList();
+                  final statuses =
+                      needed.isNotEmpty
+                          ? await needed.request()
+                          : <Permission, PermissionStatus>{};
+                  final granted =
+                      request.resources.where((r) {
+                        if (r == PermissionResourceType.CAMERA) {
+                          return statuses[Permission.camera]?.isGranted ??
+                              false;
+                        }
+                        if (r == PermissionResourceType.MICROPHONE) {
+                          return statuses[Permission.microphone]?.isGranted ??
+                              false;
+                        }
+                        return true;
+                      }).toList();
                   return PermissionResponse(
                     resources: granted,
-                    action: granted.isNotEmpty
-                        ? PermissionResponseAction.GRANT
-                        : PermissionResponseAction.DENY,
+                    action:
+                        granted.isNotEmpty
+                            ? PermissionResponseAction.GRANT
+                            : PermissionResponseAction.DENY,
                   );
                 },
                 onWebViewCreated: (controller) {
                   webViewController = controller;
                   setCookieHeader();
+                  controller.addJavaScriptHandler(
+                    handlerName: sessionExpiredHandlerName,
+                    callback: (args) {
+                      if (_isLoggingOut) return null;
+                      if (args.isNotEmpty &&
+                          args.first == odooNotFoundError) {
+                        unawaited(_checkSessionAfterNotFound());
+                      } else {
+                        unawaited(_handleDeadSession());
+                      }
+                      return null;
+                    },
+                  );
                   controller.addJavaScriptHandler(
                     handlerName: 'moboColorScheme',
                     callback: (args) async {
@@ -1094,30 +1272,20 @@ class _WebViewAppState extends State<WebViewApp> {
                   final urlStr = url.toString();
                   final prefs = await SharedPreferences.getInstance();
 
-                  // A redirect to the login page means the session died
-                  // server-side (expired, invalidated, server restarted...),
-                  // not that the user navigated away from the POS. Handle it
-                  // here - via _handleDeadSession's silent 2FA relogin, or a
-                  // full logout - BEFORE the generic "left the POS" check
+                  // A redirect to the login page or the database selector
+                  // means the session died server-side (expired, its
+                  // database changed, server restarted...), not that the
+                  // user navigated away from the POS. Handle it here - via
+                  // _handleDeadSession's renewal, or a sign-out when the
+                  // server refuses - BEFORE the generic "left the POS" check
                   // below, which would otherwise always win for a
                   // '/web/login' URL (it never starts with the POS path) and
                   // just clear pos_id + bounce to the Shop list without ever
                   // recovering the session, leaving a stale/broken session
                   // the next attempt would hit again.
-                  if (isOdooLoginUrl(urlStr)) {
-                    final username = prefs.getString("username");
-                    final storedUserLogin = prefs.getString("userLogin");
-                    final password = prefs.getString("password");
-                    final authLogin = storedUserLogin ?? username;
-                    final twoFactorRequired =
-                        prefs.getBool('twoFactorRequired') ?? false;
-                    await _handleDeadSession(
-                      twoFactorRequired: twoFactorRequired,
-                      serverUrl: serverUrl,
-                      dbName: prefs.getString("dbName"),
-                      username: authLogin,
-                      password: password,
-                    );
+                  if (isOdooLoginUrl(urlStr) ||
+                      isOdooDatabaseSelectorUrl(urlStr)) {
+                    await _handleDeadSession();
                     return;
                   }
 
@@ -1138,6 +1306,10 @@ class _WebViewAppState extends State<WebViewApp> {
                   // Compare by path: the stored server URL may end with '/',
                   // which would make a string prefix like '//pos/ui'
                   // never match the real '.../pos/ui/...' URL.
+                  final scheme = url?.scheme ?? '';
+                  if (_popupOpen || (scheme != 'http' && scheme != 'https')) {
+                    return;
+                  }
                   if (!_isPosUiUrl(urlStr)) {
                     // The session is no longer open in this webview, so clear
                     // the persisted pos_id too - otherwise a later cold start
@@ -1162,6 +1334,13 @@ class _WebViewAppState extends State<WebViewApp> {
                   final serverVersion = prefs.getString("serverVersion");
                   final companyId = prefs.getString("companyId");
 
+                  // Odoo rotates the session id in the web view; keep it.
+                  sessionID = await SessionRenewal.followWebViewSession(
+                    serverUrl,
+                    sessionID,
+                    int.tryParse(userId ?? '') ?? 0,
+                  );
+
                   final session = OdooSession(
                     id: sessionID,
                     userId: int.parse(userId ?? '0'),
@@ -1177,49 +1356,19 @@ class _WebViewAppState extends State<WebViewApp> {
                     allowedCompanies: [],
                   );
 
-                  var client = OdooClient(serverUrl);
-
-                  // Read once up front so both the reauth branch below and
-                  // the dead-session recovery path can use them.
-                  final username = prefs.getString("username");
-                  final storedUserLogin = prefs.getString("userLogin");
-                  final password = prefs.getString("password");
-                  final authLogin = storedUserLogin ?? username;
-
+                  // The web view's own session, never a password sign-in: that
+                  // would start a new server session on every page load.
+                  final client = OdooClient(
+                    serverUrl,
+                    sessionId: session,
+                    httpClient: OdooHttpClient(),
+                  );
                   try {
-                    // A password-only authenticate() call can never succeed
-                    // for an account that requires 2FA, and Odoo counts
-                    // every rejected attempt toward its TOTP brute-force
-                    // lockout. This handler fires on every navigation inside
-                    // the POS webview, so retrying it unconditionally here
-                    // would repeatedly hammer that lockout for 2FA accounts.
-                    // Reuse the existing session instead of re-authenticating
-                    // when we know 2FA is required (matches mobo FullSuite's
-                    // _attemptSilentRelogin guard).
-                    final twoFactorRequired =
-                        prefs.getBool('twoFactorRequired') ?? false;
-                    if (twoFactorRequired) {
-                      client = OdooClient(serverUrl, sessionId: session);
-                    } else if (authLogin != null &&
-                        password != null &&
-                        dbName != null) {
-                      // CRITICAL: Re-authenticate the client for login check
-                      await client.authenticate(dbName, authLogin, password);
-                    }
-
                     bool isLoggedIn = await isUserLoggedIn(client);
 
                     if (url.toString() == '$serverUrl/' ||
                         url.toString() == '$serverUrl') {
-                      if (!isLoggedIn) {
-                        await _handleDeadSession(
-                          twoFactorRequired: twoFactorRequired,
-                          serverUrl: serverUrl,
-                          dbName: dbName,
-                          username: authLogin,
-                          password: password,
-                        );
-                      }
+                      if (!isLoggedIn) await _handleDeadSession();
                     }
                   } catch (e) {
                   } finally {
@@ -1236,7 +1385,11 @@ class _WebViewAppState extends State<WebViewApp> {
                 // out before the WebView has picked up the session cookie and
                 // come back as the website 404 page. Re-apply the cookie and
                 // retry the POS URL once; later loads are fine.
-                onReceivedHttpError: (controller, request, errorResponse) async {
+                onReceivedHttpError: (
+                  controller,
+                  request,
+                  errorResponse,
+                ) async {
                   if (request.isForMainFrame != true ||
                       errorResponse.statusCode != 404 ||
                       _retriedFirstLoad ||
@@ -1260,6 +1413,11 @@ class _WebViewAppState extends State<WebViewApp> {
                   _installDownloadInterceptor();
                 },
                 onLoadError: (controller, url, code, message) {
+                  // -999 (NSURLErrorCancelled) just means this load was
+                  // superseded by another one, e.g. the page reload that
+                  // follows a dark-mode toggle. The replacement load drives
+                  // the loading state, so it is not an error to show.
+                  if (code == -999) return;
                   _disarmLoadingSafetyTimer();
                   if (!mounted) return;
                   setState(() {
@@ -1278,10 +1436,47 @@ class _WebViewAppState extends State<WebViewApp> {
     );
   }
 
+  // True while a [PosPopupScreen] (invoice/payment page) is on top of the
+  // POS. The POS WebView stays alive underneath it, so navigation events
+  // seen meanwhile must not be mistaken for the user leaving the POS.
+  bool _popupOpen = false;
+
+  String? _lastPopupUrl;
+  DateTime? _lastPopupClosedAt;
+
+  Future<void> _openPopup(WebUri url) async {
+    if (!mounted || _popupOpen) return;
+    // The POS re-fires the same open request right after the popup is
+    // closed, which brought the same page back and needed a second tap to
+    // dismiss. Ignore a repeat of the URL that was just closed.
+    final closedAt = _lastPopupClosedAt;
+    if (_lastPopupUrl == url.toString() &&
+        closedAt != null &&
+        DateTime.now().difference(closedAt) < const Duration(seconds: 3)) {
+      return;
+    }
+    _popupOpen = true;
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          settings: const RouteSettings(name: PosPopupScreen.routeName),
+          builder: (_) => PosPopupScreen(request: URLRequest(url: url)),
+        ),
+      );
+    } finally {
+      _popupOpen = false;
+      _lastPopupUrl = url.toString();
+      _lastPopupClosedAt = DateTime.now();
+    }
+  }
+
   bool _isPosUiUrl(String url) {
     // Collapse repeated slashes: a stored server URL ending in '/' yields
     // '//pos/ui' for the initial load.
-    final path = (Uri.tryParse(url)?.path ?? '').replaceAll(RegExp(r'/{2,}'), '/');
+    final path = (Uri.tryParse(url)?.path ?? '').replaceAll(
+      RegExp(r'/{2,}'),
+      '/',
+    );
     return path == '/pos/ui' || path.startsWith('/pos/ui/');
   }
 
@@ -1299,7 +1494,7 @@ class _WebViewAppState extends State<WebViewApp> {
       color: isDark ? Colors.grey[900] : Colors.grey[50],
       child: Center(
         child: LoadingAnimationWidget.staggeredDotsWave(
-          color: isDark ? Colors.white : Color(0xFFC03355),
+          color: const Color(0xFFC03355),
           size: 40,
         ),
       ),

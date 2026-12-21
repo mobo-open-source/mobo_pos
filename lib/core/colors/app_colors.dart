@@ -13,6 +13,8 @@ class AppColors {
   static const Color background = lightGrey;
   static const Color surface = white;
   static const Color surfaceDark = dark;
+  /// Dialog and sheet surface in dark mode.
+  static const Color dialogDark = Color(0xFF1E1E1E);
 
   static const Color textPrimary = dark;
   static const Color textSecondary = Color(0xFF666666);

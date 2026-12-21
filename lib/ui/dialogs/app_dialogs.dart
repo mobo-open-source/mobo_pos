@@ -63,6 +63,8 @@ class AppDialogs {
                     style: OutlinedButton.styleFrom(
                       foregroundColor: isDark ? Colors.white : Colors.black87,
                       backgroundColor: isDark ? Colors.grey[800] : Colors.white,
+                      elevation: 0,
+                      shadowColor: Colors.transparent,
                       side: BorderSide(
                         color: isDark ? Colors.white : _primaryColor,
                       ),
@@ -86,6 +88,8 @@ class AppDialogs {
                     onPressed: () => Navigator.of(ctx).pop(true),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: confirmBg,
+                      elevation: 0,
+                      shadowColor: Colors.transparent,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(8.0),
                       ),

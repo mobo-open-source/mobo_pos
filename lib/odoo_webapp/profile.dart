@@ -16,6 +16,7 @@ import '../core/motion_provider.dart';
 import '../core/style.dart';
 import '../services/auth_service.dart';
 import '../services/network_service.dart';
+import '../services/session_renewal.dart';
 import '../services/storage_service.dart';
 import '../settings/settings_screen.dart';
 import '../Loginpage/switch_account_screen.dart';
@@ -24,6 +25,9 @@ import '../ui/dialogs/app_dialogs.dart';
 import '../widgets/logout_dialog.dart';
 import 'profile_edit.dart';
 import '../core/image_utils.dart';
+import '../services/session_store.dart';
+import '../services/password_store.dart';
+import '../core/network/odoo_http_client.dart';
 
 class ProfilePage extends StatefulWidget {
   final Uint8List? profileImageBytes;
@@ -54,6 +58,15 @@ class _ProfilePageState extends State<ProfilePage> {
   late SharedPreferences prefs;
   bool isLoading = false;
   bool isProfileLoading = false;
+  // Name / login saved at sign-in: shown straight away instead of a shimmer
+  // while the fresh profile is fetched.
+  String? _cachedName;
+
+  /// Last fetched profile per account (`server|db|userId`), kept for the app
+  /// session so reopening this page shows the name, email and picture at once
+  /// while the fresh copy loads in the background.
+  static final Map<String, Map<String, dynamic>> _profileCache = {};
+  String? _cachedMail;
   List<Map<String, dynamic>> _otherAccounts = [];
   bool _accountsLoaded = false;
 
@@ -115,8 +128,7 @@ class _ProfilePageState extends State<ProfilePage> {
     }
     if (mounted) {
       setState(() {
-        _otherAccounts =
-            others.where((u) => !expired.contains(u)).toList();
+        _otherAccounts = others.where((u) => !expired.contains(u)).toList();
       });
     }
   }
@@ -139,8 +151,13 @@ class _ProfilePageState extends State<ProfilePage> {
     await _loadOtherAccounts();
   }
 
-  /// Removes a saved account from every store it lives in.
+  /// Removes a saved account from every store it lives in, and ends its
+  /// session on the server.
   Future<void> _purgeAccount(Map<String, dynamic> user) async {
+    final sessionId = user['sessionId']?.toString();
+    if (sessionId != await SessionStore.read()) {
+      SessionRenewal.endServerSession(user['uri']?.toString() ?? '', sessionId);
+    }
     await storageService.removeAccount(user);
 
     final accountUsername =
@@ -173,15 +190,28 @@ class _ProfilePageState extends State<ProfilePage> {
 
   Future<void> _initializeOdooClient() async {
     prefs = await SharedPreferences.getInstance();
+    final name = prefs.getString('userName');
+    final mail = prefs.getString('userLogin');
+    _cachedName =
+        (name != null && name.isNotEmpty && name != 'false') ? name : null;
+    _cachedMail = (mail != null && mail.isNotEmpty) ? mail : null;
+    if (!mounted) return;
     if (widget.profileImageBytes == null &&
         widget.userName == null &&
-        widget.mail == null) {
+        widget.mail == null &&
+        _cachedName == null &&
+        _cachedMail == null) {
       setState(() {
         isProfileLoading = true;
       });
+    } else {
+      setState(() {});
     }
 
-    await loadProfile();
+    try {
+      await loadProfile().timeout(const Duration(seconds: 15));
+    } catch (_) {}
+    if (!mounted) return;
     setState(() {
       isProfileLoading = false;
     });
@@ -195,7 +225,7 @@ class _ProfilePageState extends State<ProfilePage> {
     final dbName = prefs.getString('dbName');
     final username = prefs.getString('username');
     final userLogin = prefs.getString('userLogin');
-    final password = prefs.getString('password');
+    final password = (await PasswordStore.read());
 
     final authLogin = userLogin ?? username;
 
@@ -212,7 +242,7 @@ class _ProfilePageState extends State<ProfilePage> {
         database: dbName,
         username: authLogin,
         password: password,
-        sessionId: prefs.getString('session_id'),
+        sessionId: (await SessionStore.read()),
         userId: int.tryParse(userIdStr) ?? 0,
         partnerId: int.tryParse(prefs.getString('partnerId') ?? '0') ?? 0,
         userLogin: userLogin,
@@ -222,7 +252,6 @@ class _ProfilePageState extends State<ProfilePage> {
         isSystem: prefs.getBool('isSystem') ?? false,
         serverVersion: prefs.getString('serverVersion') ?? '',
         companyId: int.tryParse(prefs.getString('companyId') ?? '1') ?? 1,
-        twoFactorRequired: prefs.getBool('twoFactorRequired') ?? false,
       );
     } catch (e) {
       return;
@@ -275,6 +304,8 @@ class _ProfilePageState extends State<ProfilePage> {
 
       if (response is List && response.isNotEmpty) {
         profiles = List<Map<String, dynamic>>.from(response);
+        _profileCache['$serverUrl|$dbName|$userIdStr'] =
+            Map<String, dynamic>.from(profiles.first as Map);
 
         // If profile picture updated, notify parent
         if (widget.onProfilePictureUpdated != null &&
@@ -310,16 +341,16 @@ class _ProfilePageState extends State<ProfilePage> {
         await widget.refreshProfile?.call();
       },
       child: Scaffold(
-        backgroundColor: isDark ? Colors.black : Colors.grey[50],
+        backgroundColor: isDark ? Colors.grey[900] : Colors.white,
         appBar: AppBar(
           toolbarHeight: kToolbarHeight, // 56, same as other Mobo apps
           elevation: 0,
-          backgroundColor: isDark ? Colors.black : Colors.grey[50],
+          surfaceTintColor: Colors.transparent,
+          backgroundColor: isDark ? Colors.grey[900] : Colors.white,
           leading: IconButton(
             icon: HugeIcon(
               icon: HugeIcons.strokeRoundedArrowLeft01,
               color: isDark ? Colors.white : Colors.black,
-              size: 28,
             ),
             onPressed: () {
               Navigator.of(context).pop();
@@ -331,7 +362,7 @@ class _ProfilePageState extends State<ProfilePage> {
             style: AppStyle.font(
               color: isDark ? Colors.white : Colors.black,
               weight: FontWeight.bold,
-              size: 20,
+              size: 22,
             ),
           ),
           automaticallyImplyLeading: false,
@@ -345,9 +376,9 @@ class _ProfilePageState extends State<ProfilePage> {
           fit: StackFit.expand,
           children: [
             SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
               child: Column(
                 children: [
+                  const SizedBox(height: 12),
                   GestureDetector(
                     onTap: () {
                       Navigator.push(
@@ -380,102 +411,136 @@ class _ProfilePageState extends State<ProfilePage> {
                       );
                     },
                     child: Container(
-                      padding: const EdgeInsets.all(16),
+                      margin: const EdgeInsets.all(20),
+                      padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
                         color: AppStyle.primaryColor,
                         borderRadius: BorderRadius.circular(12),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.05),
+                            blurRadius: 16,
+                            spreadRadius: 2,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
                       ),
                       child: Row(
                         children: [
-                          isProfileLoading
-                              ? const CircleAvatar(
-                                radius: 30,
-                                backgroundColor: Colors.white,
-                                child: Stack(
-                                  alignment: Alignment.center,
-                                  children: [
-                                    Icon(
-                                      Icons.person,
-                                      size: 30,
-                                      color: AppStyle.primaryColor,
-                                    ),
-                                    SizedBox(
-                                      width: 30,
-                                      height: 30,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        valueColor:
-                                            AlwaysStoppedAnimation<Color>(
-                                              AppStyle.primaryColor,
-                                            ),
-                                      ),
-                                    ),
-                                  ],
+                          SizedBox(
+                            width: 90,
+                            height: 90,
+                            child: Center(
+                              child: Container(
+                                padding: const EdgeInsets.all(2),
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: Colors.grey[200]!,
+                                    width: 2,
+                                  ),
                                 ),
-                              )
-                              : ClipOval(
                                 child:
-                                    (profiles.isNotEmpty &&
-                                            ImageUtils.base64Of(
-                                              profiles.first['image_1920'],
-                                            ).isNotEmpty)
-                                        ? Builder(
-                                          builder: (context) {
-                                            try {
-                                              final bytes = base64Decode(
-                                                ImageUtils.base64Of(
-                                                  profiles.first['image_1920'],
-                                                ),
-                                              );
-                                              if (ImageUtils.isValidImage(
-                                                bytes,
-                                              )) {
-                                                return ImageUtils.memory(
-                                                  bytes,
-                                                  width: 60,
-                                                  height: 60,
-                                                  fit: BoxFit.cover,
-                                                  errorBuilder:
-                                                      (
-                                                        context,
-                                                        error,
-                                                        stackTrace,
-                                                      ) =>
-                                                          _buildFallbackAvatar(),
-                                                );
-                                              }
-                                            } catch (e) {}
-                                            return _buildFallbackAvatar();
-                                          },
-                                        )
-                                        : (widget.profileImageBytes != null &&
-                                                ImageUtils.isValidImage(
-                                                  widget.profileImageBytes,
-                                                )
-                                            ? ImageUtils.memory(
-                                              widget.profileImageBytes!,
-                                              width: 60,
-                                              height: 60,
-                                              fit: BoxFit.cover,
-                                              errorBuilder:
-                                                  (
-                                                    context,
-                                                    error,
-                                                    stackTrace,
-                                                  ) => _buildFallbackAvatar(),
-                                            )
-                                            : Container(
-                                              width: 60,
-                                              height: 60,
-                                              color: Colors.grey[200],
-                                              child: const Icon(
+                                    isProfileLoading
+                                        ? const CircleAvatar(
+                                          radius: 34,
+                                          backgroundColor: Colors.white,
+                                          child: Stack(
+                                            alignment: Alignment.center,
+                                            children: [
+                                              Icon(
                                                 Icons.person,
                                                 size: 30,
                                                 color: AppStyle.primaryColor,
                                               ),
-                                            )),
+                                              SizedBox(
+                                                width: 30,
+                                                height: 30,
+                                                child: CircularProgressIndicator(
+                                                  strokeWidth: 2,
+                                                  valueColor:
+                                                      AlwaysStoppedAnimation<
+                                                        Color
+                                                      >(AppStyle.primaryColor),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        )
+                                        : ClipOval(
+                                          child:
+                                              (profiles.isNotEmpty &&
+                                                      ImageUtils.base64Of(
+                                                        profiles
+                                                            .first['image_1920'],
+                                                      ).isNotEmpty)
+                                                  ? Builder(
+                                                    builder: (context) {
+                                                      try {
+                                                        final bytes = base64Decode(
+                                                          ImageUtils.base64Of(
+                                                            profiles
+                                                                .first['image_1920'],
+                                                          ),
+                                                        );
+                                                        if (ImageUtils.isValidImage(
+                                                          bytes,
+                                                        )) {
+                                                          return ImageUtils.memory(
+                                                            bytes,
+                                                            width: 68,
+                                                            height: 68,
+                                                            fit: BoxFit.cover,
+                                                            errorBuilder:
+                                                                (
+                                                                  context,
+                                                                  error,
+                                                                  stackTrace,
+                                                                ) =>
+                                                                    _buildFallbackAvatar(),
+                                                          );
+                                                        }
+                                                      } catch (e) {}
+                                                      return _buildFallbackAvatar();
+                                                    },
+                                                  )
+                                                  : (widget.profileImageBytes !=
+                                                              null &&
+                                                          ImageUtils.isValidImage(
+                                                            widget
+                                                                .profileImageBytes,
+                                                          )
+                                                      ? ImageUtils.memory(
+                                                        widget
+                                                            .profileImageBytes!,
+                                                        width: 68,
+                                                        height: 68,
+                                                        fit: BoxFit.cover,
+                                                        errorBuilder:
+                                                            (
+                                                              context,
+                                                              error,
+                                                              stackTrace,
+                                                            ) =>
+                                                                _buildFallbackAvatar(),
+                                                      )
+                                                      : Container(
+                                                        width: 68,
+                                                        height: 68,
+                                                        color: Colors.grey[200],
+                                                        child: const Icon(
+                                                          Icons.person,
+                                                          size: 30,
+                                                          color:
+                                                              AppStyle
+                                                                  .primaryColor,
+                                                        ),
+                                                      )),
+                                        ),
                               ),
-                          const SizedBox(width: 16),
+                            ),
+                          ),
+                          const SizedBox(width: 18),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -499,16 +564,21 @@ class _ProfilePageState extends State<ProfilePage> {
                                       profiles.isNotEmpty
                                           ? (profiles.first['name'] ??
                                               "Unknown")
-                                          : (widget.userName ?? "Unknown"),
+                                          : (widget.userName ??
+                                              _cachedName ??
+                                              "Unknown"),
                                       style: AppStyle.font(
                                         color: Colors.white,
-                                        size: 17,
+                                        size: 18,
                                         weight: FontWeight.w700,
+                                      ).copyWith(
+                                        letterSpacing: 0.5,
+                                        height: 1.2,
                                       ),
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
                                     ),
-                                const SizedBox(height: 4),
+                                const SizedBox(height: 2),
                                 isProfileLoading
                                     ? Shimmer.fromColors(
                                       baseColor: AppStyle.primaryColor,
@@ -529,11 +599,16 @@ class _ProfilePageState extends State<ProfilePage> {
                                           ? (profiles.first['email'] is String
                                               ? profiles.first['email']
                                               : "")
-                                          : (widget.mail ?? "Unknown"),
+                                          : (widget.mail ??
+                                              _cachedMail ??
+                                              "Unknown"),
                                       style: AppStyle.font(
                                         color: Colors.white,
-                                        size: 13,
+                                        size: 14,
                                         weight: FontWeight.w400,
+                                      ).copyWith(
+                                        letterSpacing: 0.7,
+                                        height: 1.2,
                                       ),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
@@ -541,460 +616,505 @@ class _ProfilePageState extends State<ProfilePage> {
                               ],
                             ),
                           ),
-                          const Icon(
-                            Icons.chevron_right_rounded,
-                            color: Colors.white,
-                            size: 24,
+                          const Padding(
+                            padding: EdgeInsets.only(left: 8),
+                            child: HugeIcon(
+                              icon: HugeIcons.strokeRoundedArrowRight01,
+                              color: Colors.white,
+                              size: 20,
+                            ),
                           ),
                         ],
                       ),
                     ),
                   ),
-                  const SizedBox(height: 24),
-                  Card(
-                    shape: RoundedRectangleBorder(
+                  const SizedBox(height: 12),
+                  Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 20),
+                    clipBehavior: Clip.antiAlias,
+                    decoration: BoxDecoration(
+                      color: isDark ? Colors.grey[850] : Colors.white,
                       borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: isDark ? Colors.grey[850]! : Colors.grey[200]!,
+                        width: 0.5,
+                      ),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x0D000000),
+                          offset: Offset(0, 6),
+                          blurRadius: 16,
+                          spreadRadius: 2,
+                        ),
+                      ],
                     ),
-                    color: isDark ? const Color(0xFF1F1F1F) : Colors.white,
-                    child: Column(
-                      children: [
-                        ListTile(
-                          leading: Icon(
-                            Icons.settings_outlined,
-                            color:
-                                isDark ? Colors.grey[400]! : Colors.grey[600]!,
-                          ),
-                          title: Text(
-                            "Settings",
-                            style: AppStyle.font(
-                              color: isDark ? Colors.white : Colors.black87,
-                              weight: FontWeight.normal,
-                              size: 16,
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: Column(
+                        children: [
+                          ListTile(
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 4,
                             ),
-                          ),
-                          subtitle: Text(
-                            "App preferences and sync options",
-                            style: AppStyle.font(
-                              color:
-                                  isDark
-                                      ? Colors.grey[400]!
-                                      : Colors.grey[600]!,
-                            ),
-                          ),
-                          trailing: const Icon(Icons.chevron_right_rounded),
-                          onTap: () {
-                            Navigator.push(
-                              context,
-                              PageRouteBuilder(
-                                pageBuilder:
-                                    (context, animation, secondaryAnimation) =>
-                                        const SettingsScreen(),
-                                transitionDuration:
-                                    motionProvider.reduceMotion
-                                        ? Duration.zero
-                                        : const Duration(milliseconds: 300),
-                                reverseTransitionDuration:
-                                    motionProvider.reduceMotion
-                                        ? Duration.zero
-                                        : const Duration(milliseconds: 300),
-                                transitionsBuilder: (
-                                  context,
-                                  animation,
-                                  secondaryAnimation,
-                                  child,
-                                ) {
-                                  if (motionProvider.reduceMotion) return child;
-                                  return FadeTransition(
-                                    opacity: animation,
-                                    child: child,
-                                  );
-                                },
-                              ),
-                            );
-                          },
-                        ),
-                        Divider(
-                          height: 1,
-                          thickness: 1,
-                          color: isDark ? Colors.grey[800] : Colors.grey[200],
-                          indent: 20,
-                          endIndent: 20,
-                        ),
-                        Theme(
-                          data: Theme.of(context).copyWith(
-                            dividerColor: Colors.transparent,
-                            splashColor: Colors.transparent,
-                            highlightColor: Colors.transparent,
-                          ),
-                          child: ExpansionTile(
                             leading: HugeIcon(
-                              icon: HugeIcons.strokeRoundedUserSwitch,
+                              icon: HugeIcons.strokeRoundedSettings01,
                               color:
                                   isDark
                                       ? Colors.grey[400]!
                                       : Colors.grey[600]!,
                             ),
                             title: Text(
-                              'Switch Accounts',
+                              "Settings",
                               style: AppStyle.font(
                                 color: isDark ? Colors.white : Colors.black87,
-                                weight: FontWeight.normal,
+                                weight: FontWeight.w500,
                                 size: 16,
                               ),
                             ),
                             subtitle: Text(
-                              _accountsLoaded && _otherAccounts.isNotEmpty
-                                  ? "${_otherAccounts.length} other account${_otherAccounts.length == 1 ? '' : 's'} available"
-                                  : "Add multiple accounts to switch quickly",
+                              "App preferences and sync options",
                               style: AppStyle.font(
+                                size: 13,
                                 color:
                                     isDark
                                         ? Colors.grey[400]!
                                         : Colors.grey[600]!,
                               ),
                             ),
-                            children: [
-                              if (_otherAccounts.isEmpty)
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 16,
-                                  ),
-                                  child: Column(
-                                    children: [
-                                      Container(
-                                        width: 56,
-                                        height: 56,
-                                        decoration: BoxDecoration(
-                                          color: AppStyle.primaryColor
-                                              .withOpacity(0.12),
-                                          shape: BoxShape.circle,
-                                        ),
-                                        child: Icon(
-                                          Icons.person_add_alt_1,
-                                          color: AppStyle.primaryColor,
-                                          size: 28,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 12),
-                                      Text(
-                                        "No Other Accounts",
-                                        style: AppStyle.font(
-                                          weight: FontWeight.w600,
-                                          size: 15,
-                                          color:
-                                              isDark
-                                                  ? Colors.white
-                                                  : Colors.black87,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        "Add multiple accounts to switch between them quickly",
-                                        textAlign: TextAlign.center,
-                                        style: AppStyle.font(
-                                          weight: FontWeight.w400,
-                                          size: 13,
-                                          color:
-                                              isDark
-                                                  ? Colors.grey[400]!
-                                                  : Colors.grey[600]!,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
+                            trailing: const Icon(Icons.chevron_right_rounded),
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                PageRouteBuilder(
+                                  pageBuilder:
+                                      (
+                                        context,
+                                        animation,
+                                        secondaryAnimation,
+                                      ) => const SettingsScreen(),
+                                  transitionDuration:
+                                      motionProvider.reduceMotion
+                                          ? Duration.zero
+                                          : const Duration(milliseconds: 300),
+                                  reverseTransitionDuration:
+                                      motionProvider.reduceMotion
+                                          ? Duration.zero
+                                          : const Duration(milliseconds: 300),
+                                  transitionsBuilder: (
+                                    context,
+                                    animation,
+                                    secondaryAnimation,
+                                    child,
+                                  ) {
+                                    if (motionProvider.reduceMotion)
+                                      return child;
+                                    return FadeTransition(
+                                      opacity: animation,
+                                      child: child,
+                                    );
+                                  },
                                 ),
-                              ..._otherAccounts.map((user) {
-                                Uint8List? avatar;
-                                if (user['image'] != null &&
-                                    user['image'] is String &&
-                                    (user['image'] as String).isNotEmpty) {
-                                  try {
-                                    avatar = base64Decode(user['image']);
-                                  } catch (_) {}
-                                }
-                                final displayName =
-                                    (user['userName'] ?? user['username'] ?? '')
-                                        .toString();
-
-                                return Padding(
-                                  padding: const EdgeInsets.only(bottom: 8),
-                                  child: Material(
-                                    color:
-                                        isDark
-                                            ? Colors.grey[800]
-                                            : Colors.grey[100],
-                                    borderRadius: BorderRadius.circular(12),
-                                    child: InkWell(
-                                      borderRadius: BorderRadius.circular(12),
-                                      onTap: () async {
-                                        setState(() {
-                                          isLoading = true;
-                                        });
-                                        await switchAccount(user);
-                                        if (mounted) {
-                                          setState(() {
-                                            isLoading = false;
-                                          });
-                                        }
-                                      },
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 12,
-                                          vertical: 8,
+                              );
+                            },
+                          ),
+                          Divider(
+                            height: 1,
+                            thickness: 1,
+                            color: isDark ? Colors.grey[800] : Colors.grey[200],
+                          ),
+                          Theme(
+                            data: Theme.of(context).copyWith(
+                              dividerColor: Colors.transparent,
+                              splashColor: Colors.transparent,
+                              highlightColor: Colors.transparent,
+                            ),
+                            child: ExpansionTile(
+                              tilePadding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 4,
+                              ),
+                              leading: HugeIcon(
+                                icon: HugeIcons.strokeRoundedUserSwitch,
+                                color:
+                                    isDark
+                                        ? Colors.grey[400]!
+                                        : Colors.grey[600]!,
+                              ),
+                              title: Text(
+                                'Switch Accounts',
+                                style: AppStyle.font(
+                                  color: isDark ? Colors.white : Colors.black87,
+                                  weight: FontWeight.w500,
+                                  size: 16,
+                                ),
+                              ),
+                              subtitle: Text(
+                                _accountsLoaded && _otherAccounts.isNotEmpty
+                                    ? "${_otherAccounts.length} other account${_otherAccounts.length == 1 ? '' : 's'} available"
+                                    : "Add multiple accounts to switch quickly",
+                                style: AppStyle.font(
+                                  size: 13,
+                                  color:
+                                      isDark
+                                          ? Colors.grey[400]!
+                                          : Colors.grey[600]!,
+                                ),
+                              ),
+                              children: [
+                                if (_otherAccounts.isEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 16,
+                                    ),
+                                    child: Column(
+                                      children: [
+                                        Container(
+                                          width: 56,
+                                          height: 56,
+                                          decoration: BoxDecoration(
+                                            color: AppStyle.primaryColor
+                                                .withOpacity(0.12),
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: Icon(
+                                            Icons.person_add_alt_1,
+                                            color: AppStyle.primaryColor,
+                                            size: 28,
+                                          ),
                                         ),
-                                        child: Row(
-                                          children: [
-                                            Container(
-                                              width: 44,
-                                              height: 44,
-                                              decoration: const BoxDecoration(
-                                                shape: BoxShape.circle,
-                                              ),
-                                              child: ClipOval(
-                                                child:
-                                                    (avatar != null &&
-                                                            ImageUtils.isValidImage(
-                                                              avatar,
-                                                            ))
-                                                        ? ImageUtils.memory(
-                                                          avatar,
-                                                          fit: BoxFit.cover,
-                                                          errorBuilder:
-                                                              (
-                                                                context,
-                                                                error,
-                                                                stackTrace,
-                                                              ) => const Icon(
-                                                                Icons.person,
-                                                              ),
-                                                        )
-                                                        : const Icon(
-                                                          Icons.person,
-                                                        ),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 12),
-                                            Expanded(
-                                              child: Column(
-                                                crossAxisAlignment:
-                                                    CrossAxisAlignment.start,
-                                                children: [
-                                                  Text(
-                                                    displayName,
-                                                    style: AppStyle.font(
-                                                      weight: FontWeight.w500,
-                                                      size: 16,
-                                                      color:
-                                                          isDark
-                                                              ? Colors.white
-                                                              : Colors.black87,
-                                                    ),
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                  ),
-                                                  Text(
-                                                    (user['dbName'] ?? '')
-                                                        .toString(),
-                                                    style: AppStyle.font(
-                                                      weight: FontWeight.w400,
-                                                      size: 13,
-                                                      color:
-                                                          isDark
-                                                              ? Colors
-                                                                  .grey[400]!
-                                                              : Colors
-                                                                  .grey[600]!,
-                                                    ),
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
-                                            PopupMenuButton<String>(
-                                              icon: Icon(
-                                                Icons.more_vert,
-                                                color:
-                                                    isDark
-                                                        ? Colors.grey[400]
-                                                        : Colors.grey[600],
-                                              ),
-                                              onSelected: (value) {
-                                                if (value == 'remove') {
-                                                  _confirmAndRemoveAccount(
-                                                    user,
-                                                  );
-                                                }
-                                              },
-                                              itemBuilder:
-                                                  (context) => [
-                                                    PopupMenuItem(
-                                                      value: 'remove',
-                                                      child: Row(
-                                                        children: [
-                                                          const Icon(
-                                                            Icons
-                                                                .delete_outline,
-                                                            color: Color(
-                                                              0xFFD32F2F,
-                                                            ),
-                                                            size: 18,
+                                        const SizedBox(height: 12),
+                                        Text(
+                                          "No Other Accounts",
+                                          style: AppStyle.font(
+                                            weight: FontWeight.w600,
+                                            size: 15,
+                                            color:
+                                                isDark
+                                                    ? Colors.white
+                                                    : Colors.black87,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          "Add multiple accounts to switch between them quickly",
+                                          textAlign: TextAlign.center,
+                                          style: AppStyle.font(
+                                            weight: FontWeight.w400,
+                                            size: 13,
+                                            color:
+                                                isDark
+                                                    ? Colors.grey[400]!
+                                                    : Colors.grey[600]!,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ..._otherAccounts.map((user) {
+                                  Uint8List? avatar;
+                                  if (user['image'] != null &&
+                                      user['image'] is String &&
+                                      (user['image'] as String).isNotEmpty) {
+                                    try {
+                                      avatar = base64Decode(user['image']);
+                                    } catch (_) {}
+                                  }
+                                  final displayName =
+                                      (user['userName'] ??
+                                              user['username'] ??
+                                              '')
+                                          .toString();
+
+                                  return Padding(
+                                    padding: const EdgeInsets.only(bottom: 8),
+                                    child: Material(
+                                      color:
+                                          isDark
+                                              ? Colors.grey[800]
+                                              : Colors.grey[100],
+                                      borderRadius: BorderRadius.circular(12),
+                                      child: InkWell(
+                                        borderRadius: BorderRadius.circular(12),
+                                        onTap: () async {
+                                          setState(() {
+                                            isLoading = true;
+                                          });
+                                          await switchAccount(user);
+                                          if (mounted) {
+                                            setState(() {
+                                              isLoading = false;
+                                            });
+                                          }
+                                        },
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                            vertical: 8,
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Container(
+                                                width: 44,
+                                                height: 44,
+                                                decoration: const BoxDecoration(
+                                                  shape: BoxShape.circle,
+                                                ),
+                                                child: ClipOval(
+                                                  child:
+                                                      (avatar != null &&
+                                                              ImageUtils.isValidImage(
+                                                                avatar,
+                                                              ))
+                                                          ? ImageUtils.memory(
+                                                            avatar,
+                                                            fit: BoxFit.cover,
+                                                            errorBuilder:
+                                                                (
+                                                                  context,
+                                                                  error,
+                                                                  stackTrace,
+                                                                ) => const Icon(
+                                                                  Icons.person,
+                                                                ),
+                                                          )
+                                                          : const Icon(
+                                                            Icons.person,
                                                           ),
-                                                          const SizedBox(
-                                                            width: 8,
-                                                          ),
-                                                          Text(
-                                                            'Remove',
-                                                            style: AppStyle.font(
-                                                              color:
-                                                                  const Color(
-                                                                    0xFFD32F2F,
-                                                                  ),
-                                                              size: 14,
-                                                            ),
-                                                          ),
-                                                        ],
+                                                ),
+                                              ),
+                                              const SizedBox(width: 12),
+                                              Expanded(
+                                                child: Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  children: [
+                                                    Text(
+                                                      displayName,
+                                                      style: AppStyle.font(
+                                                        weight: FontWeight.w500,
+                                                        size: 16,
+                                                        color:
+                                                            isDark
+                                                                ? Colors.white
+                                                                : Colors
+                                                                    .black87,
                                                       ),
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                    ),
+                                                    Text(
+                                                      (user['dbName'] ?? '')
+                                                          .toString(),
+                                                      style: AppStyle.font(
+                                                        weight: FontWeight.w400,
+                                                        size: 13,
+                                                        color:
+                                                            isDark
+                                                                ? Colors
+                                                                    .grey[400]!
+                                                                : Colors
+                                                                    .grey[600]!,
+                                                      ),
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
                                                     ),
                                                   ],
-                                            ),
-                                          ],
+                                                ),
+                                              ),
+                                              PopupMenuButton<String>(
+                                                icon: Icon(
+                                                  Icons.more_vert,
+                                                  color:
+                                                      isDark
+                                                          ? Colors.grey[400]
+                                                          : Colors.grey[600],
+                                                ),
+                                                onSelected: (value) {
+                                                  if (value == 'remove') {
+                                                    _confirmAndRemoveAccount(
+                                                      user,
+                                                    );
+                                                  }
+                                                },
+                                                itemBuilder:
+                                                    (context) => [
+                                                      PopupMenuItem(
+                                                        value: 'remove',
+                                                        child: Row(
+                                                          children: [
+                                                            const Icon(
+                                                              Icons
+                                                                  .delete_outline,
+                                                              color: Color(
+                                                                0xFFD32F2F,
+                                                              ),
+                                                              size: 18,
+                                                            ),
+                                                            const SizedBox(
+                                                              width: 8,
+                                                            ),
+                                                            Text(
+                                                              'Remove',
+                                                              style: AppStyle.font(
+                                                                color:
+                                                                    const Color(
+                                                                      0xFFD32F2F,
+                                                                    ),
+                                                                size: 14,
+                                                              ),
+                                                            ),
+                                                          ],
+                                                        ),
+                                                      ),
+                                                    ],
+                                              ),
+                                            ],
+                                          ),
                                         ),
                                       ),
                                     ),
+                                  );
+                                }),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 8,
                                   ),
-                                );
-                              }),
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 8,
-                                ),
-                                child: SizedBox(
-                                  width: double.infinity,
-                                  child: ElevatedButton.icon(
-                                    onPressed: () {
-                                      Navigator.push(
-                                        context,
-                                        PageRouteBuilder(
-                                          pageBuilder:
-                                              (
-                                                context,
-                                                animation,
-                                                secondaryAnimation,
-                                              ) => const SwitchAccountScreen(),
-                                          transitionDuration:
-                                              motionProvider.reduceMotion
-                                                  ? Duration.zero
-                                                  : const Duration(
-                                                    milliseconds: 300,
-                                                  ),
-                                          reverseTransitionDuration:
-                                              motionProvider.reduceMotion
-                                                  ? Duration.zero
-                                                  : const Duration(
-                                                    milliseconds: 300,
-                                                  ),
-                                          transitionsBuilder: (
-                                            context,
-                                            animation,
-                                            secondaryAnimation,
-                                            child,
-                                          ) {
-                                            if (motionProvider.reduceMotion)
-                                              return child;
-                                            return FadeTransition(
-                                              opacity: animation,
-                                              child: child,
-                                            );
-                                          },
+                                  child: SizedBox(
+                                    width: double.infinity,
+                                    child: ElevatedButton.icon(
+                                      onPressed: () {
+                                        Navigator.push(
+                                          context,
+                                          PageRouteBuilder(
+                                            pageBuilder:
+                                                (
+                                                  context,
+                                                  animation,
+                                                  secondaryAnimation,
+                                                ) =>
+                                                    const SwitchAccountScreen(),
+                                            transitionDuration:
+                                                motionProvider.reduceMotion
+                                                    ? Duration.zero
+                                                    : const Duration(
+                                                      milliseconds: 300,
+                                                    ),
+                                            reverseTransitionDuration:
+                                                motionProvider.reduceMotion
+                                                    ? Duration.zero
+                                                    : const Duration(
+                                                      milliseconds: 300,
+                                                    ),
+                                            transitionsBuilder: (
+                                              context,
+                                              animation,
+                                              secondaryAnimation,
+                                              child,
+                                            ) {
+                                              if (motionProvider.reduceMotion)
+                                                return child;
+                                              return FadeTransition(
+                                                opacity: animation,
+                                                child: child,
+                                              );
+                                            },
+                                          ),
+                                        ).then((_) {
+                                          loadProfile();
+                                          _loadOtherAccounts();
+                                        });
+                                      },
+                                      icon: const HugeIcon(
+                                        icon: HugeIcons.strokeRoundedUserAdd01,
+                                      ),
+                                      label: Text(
+                                        "Add Account",
+                                        style: AppStyle.font(
+                                          weight: FontWeight.w500,
+                                          color:
+                                              isDark
+                                                  ? Colors.black
+                                                  : Colors.white,
+                                          size: 16,
                                         ),
-                                      ).then((_) {
-                                        loadProfile();
-                                        _loadOtherAccounts();
-                                      });
-                                    },
-                                    icon: const HugeIcon(
-                                      icon: HugeIcons.strokeRoundedUserAdd01,
-                                    ),
-                                    label: Text(
-                                      "Add Account",
-                                      style: AppStyle.font(
-                                        weight: FontWeight.w500,
-                                        color:
+                                      ),
+                                      style: ElevatedButton.styleFrom(
+                                        backgroundColor:
+                                            isDark
+                                                ? Colors.white
+                                                : AppStyle.primaryColor,
+                                        foregroundColor:
                                             isDark
                                                 ? Colors.black
                                                 : Colors.white,
-                                        size: 16,
-                                      ),
-                                    ),
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor:
-                                          isDark
-                                              ? Colors.white
-                                              : AppStyle.primaryColor,
-                                      foregroundColor:
-                                          isDark ? Colors.black : Colors.white,
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 12,
-                                      ),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12),
+                                        padding: const EdgeInsets.symmetric(
+                                          vertical: 12,
+                                        ),
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(
+                                            12,
+                                          ),
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
+                              ],
+                            ),
+                          ),
+                          Divider(
+                            height: 1,
+                            thickness: 1,
+                            color:
+                                isDark
+                                    ? Colors.grey[800]
+                                    : Colors.grey.shade200,
+                          ),
+                          ListTile(
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 4,
+                            ),
+                            leading: const HugeIcon(
+                              icon: HugeIcons.strokeRoundedLogout01,
+                              color: AppStyle.primaryColor,
+                            ),
+                            title: Text(
+                              "Logout",
+                              style: AppStyle.font(
+                                color: AppStyle.primaryColor,
+                                weight: FontWeight.w600,
+                                size: 16,
                               ),
-                            ],
-                          ),
-                        ),
-                        Divider(
-                          height: 1,
-                          thickness: 1,
-                          color:
-                              isDark ? Colors.grey[800] : Colors.grey.shade200,
-                          indent: 20,
-                          endIndent: 20,
-                        ),
-                        ListTile(
-                          leading: const Icon(
-                            Icons.logout,
-                            color: Color(0xFFD32F2F),
-                          ),
-                          title: Text(
-                            "Logout",
-                            style: AppStyle.font(
-                              color:
-                                  isDark
-                                      ? Colors.white
-                                      : const Color(0xFFD32F2F),
-                              weight: FontWeight.normal,
-                              size: 16,
                             ),
-                          ),
-                          subtitle: Text(
-                            "Sign out from this device",
-                            style: AppStyle.font(
-                              color:
-                                  isDark
-                                      ? Colors.grey[400]!
-                                      : Colors.grey[600]!,
+                            subtitle: Text(
+                              "Sign out from this device",
+                              style: AppStyle.font(
+                                size: 13,
+                                color:
+                                    isDark
+                                        ? Colors.grey[400]!
+                                        : Colors.grey[600]!,
+                              ),
                             ),
+                            onTap: () {
+                              showDialog(
+                                context: context,
+                                builder:
+                                    (context) => LogoutDialog(
+                                      storageService: storageService,
+                                    ),
+                              );
+                            },
                           ),
-                          onTap: () {
-                            showDialog(
-                              context: context,
-                              builder:
-                                  (context) => LogoutDialog(
-                                    storageService: storageService,
-                                  ),
-                            );
-                          },
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
+                  const SizedBox(height: 20),
                 ],
               ),
             ),
@@ -1028,27 +1148,33 @@ class _ProfilePageState extends State<ProfilePage> {
     try {
       OdooSession? session;
 
-      // Try to reuse the account's stored session first. This is critical
-      // for 2FA-enabled accounts, which can never succeed a plain
-      // password-only re-authentication — only a fresh TOTP handshake can.
+      // Use the account's stored session. This is critical for 2FA-enabled
+      // accounts, which can never succeed a plain password-only
+      // re-authentication — only a fresh TOTP handshake can. A session the
+      // server ended is not replaced by a password sign-in either: the
+      // account has to be signed in again.
       if (storedSessionId != null && storedSessionId.isNotEmpty) {
+        final probeSession = OdooSession(
+          id: storedSessionId,
+          userId: int.tryParse(user['userId'].toString()) ?? 0,
+          partnerId: int.tryParse(user['partnerId']?.toString() ?? '') ?? 0,
+          userLogin: userLogin,
+          userName:
+              (user['userName'] ?? user['username'] ?? userLogin) as String,
+          userLang: user['userLang'] as String? ?? 'en_US',
+          userTz: user['userTimezone'] as String? ?? 'UTC',
+          isSystem: user['isSystem'] as bool? ?? false,
+          dbName: dbName,
+          serverVersion: user['serverVersion'] as String? ?? '',
+          companyId: int.tryParse(user['companyId']?.toString() ?? '') ?? 1,
+          allowedCompanies: const [],
+        );
         try {
-          final probeSession = OdooSession(
-            id: storedSessionId,
-            userId: int.tryParse(user['userId'].toString()) ?? 0,
-            partnerId: int.tryParse(user['partnerId']?.toString() ?? '') ?? 0,
-            userLogin: userLogin,
-            userName:
-                (user['userName'] ?? user['username'] ?? userLogin) as String,
-            userLang: user['userLang'] as String? ?? 'en_US',
-            userTz: user['userTimezone'] as String? ?? 'UTC',
-            isSystem: user['isSystem'] as bool? ?? false,
-            dbName: dbName,
-            serverVersion: user['serverVersion'] as String? ?? '',
-            companyId: int.tryParse(user['companyId']?.toString() ?? '') ?? 1,
-            allowedCompanies: const [],
+          final probeClient = OdooClient(
+            url,
+            sessionId: probeSession,
+            httpClient: OdooHttpClient(),
           );
-          final probeClient = OdooClient(url, sessionId: probeSession);
           await probeClient.callKw({
             'model': 'res.users',
             'method': 'search_read',
@@ -1062,18 +1188,40 @@ class _ProfilePageState extends State<ProfilePage> {
               'limit': 1,
             },
           });
+          session = probeClient.sessionId ?? probeSession;
+        } catch (e) {
+          if (SessionRenewal.isNetworkError(e)) rethrow;
+          final live = await SessionRenewal.isSessionLive(
+            url,
+            storedSessionId,
+            probeSession.userId,
+          );
+          if (!live) {
+            await _signInAgain();
+            return;
+          }
           session = probeSession;
-        } catch (_) {
-          session = null;
         }
       }
 
       if (session == null) {
-        // Stored session is stale or missing — fall back to password auth.
+        // No stored session — sign in with the saved password.
         try {
-          final client = OdooClient(url);
-          session = await client.authenticate(dbName, userLogin, password);
+          final client = OdooClient(url, httpClient: OdooHttpClient());
+          session = await SessionRenewal.renew(
+            client,
+            database: dbName,
+            login: userLogin,
+            password: password,
+            account: RefusedAccount(
+              url: url,
+              database: dbName,
+              username: userLogin,
+              userId: int.tryParse(user['userId'].toString()),
+            ),
+          );
         } catch (e) {
+          if (e is SessionRejectedException) rethrow;
           final formatted = AuthService.formatLoginError(e);
           if (formatted == AuthService.genericSwitchAccountFailureMessage) {
             if (!mounted) return;
@@ -1108,10 +1256,6 @@ class _ProfilePageState extends State<ProfilePage> {
         }
       }
 
-      if (session == null) {
-        throw Exception('Unable to authenticate this account.');
-      }
-
       await AuthService().saveAuthenticatedSession(
         url: url,
         database: dbName,
@@ -1138,10 +1282,10 @@ class _ProfilePageState extends State<ProfilePage> {
         );
       }
     } catch (e) {
+      // Signed out: the login screen says why.
+      if (e is SessionRejectedException) return;
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(
+        ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               e is DatabaseExpiredException
@@ -1152,6 +1296,20 @@ class _ProfilePageState extends State<ProfilePage> {
         );
       }
     }
+  }
+
+  /// The saved account's session was ended on the server (Odoo's "Log out"
+  /// of the device, a changed database): the switch fails and the account
+  /// is signed in again on the add-account screen. The current account
+  /// stays signed in.
+  Future<void> _signInAgain() async {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text(SessionRenewal.message)));
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const SwitchAccountScreen()));
   }
 
   /// Returns whether [dbName] is still listed on the server at [url], or
@@ -1181,8 +1339,8 @@ class _ProfilePageState extends State<ProfilePage> {
 
   Widget _buildFallbackAvatar() {
     return Container(
-      width: 60,
-      height: 60,
+      width: 68,
+      height: 68,
       color: Colors.grey[200],
       child: const Icon(Icons.person, size: 30, color: AppStyle.primaryColor),
     );

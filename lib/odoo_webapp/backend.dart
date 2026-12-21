@@ -2,6 +2,7 @@ import '../services/database_expiry.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:lottie/lottie.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:isar_community/isar.dart' hide FilterGroup;
 import 'package:loading_animation_widget/loading_animation_widget.dart';
@@ -19,6 +20,7 @@ import '../Loginpage/user_login_screen.dart';
 import '../services/auth_service.dart';
 import '../services/pos_access_service.dart';
 import '../services/review_service.dart';
+import '../services/session_renewal.dart';
 import '../services/storage_service.dart';
 import 'profile.dart';
 import '../core/image_utils.dart';
@@ -28,6 +30,10 @@ import '../widgets/custom_search_textfield.dart';
 import '../widgets/premium_filter_bottom_sheet.dart';
 import '../core/style.dart';
 import '../providers/theme_provider.dart';
+import '../services/session_store.dart';
+import '../services/password_store.dart';
+import '../shared/widgets/dialogs/app_update_alert.dart';
+import '../core/network/odoo_http_client.dart';
 
 class BackendPage extends StatefulWidget {
   @override
@@ -39,7 +45,6 @@ class _BackendPageState extends State<BackendPage> {
   int? selectedPosId;
   bool isLoading = true;
   bool hasError = false;
-  bool _requiresReLogin = false;
   String errorMessage = '';
   InAppWebViewController? webViewController;
   bool _isLoggingOut = false;
@@ -54,7 +59,9 @@ class _BackendPageState extends State<BackendPage> {
     if (_searchQuery.isEmpty) return posConfigs;
     final query = _searchQuery.toLowerCase();
     return posConfigs
-        .where((c) => (c['name']?.toString() ?? '').toLowerCase().contains(query))
+        .where(
+          (c) => (c['name']?.toString() ?? '').toLowerCase().contains(query),
+        )
         .toList();
   }
 
@@ -107,8 +114,8 @@ class _BackendPageState extends State<BackendPage> {
         final username = prefs.getString(
           "username",
         ); // This might be display name
-        final password = prefs.getString("password");
-        final sessionId = prefs.getString("session_id");
+        final password = (await PasswordStore.read());
+        final sessionId = (await SessionStore.read());
 
         final authLogin = userLogin ?? username;
 
@@ -141,14 +148,14 @@ class _BackendPageState extends State<BackendPage> {
           isSystem: prefs.getBool("isSystem") ?? false,
           serverVersion: prefs.getString("serverVersion") ?? "",
           companyId: int.tryParse(prefs.getString("companyId") ?? "1") ?? 1,
-          twoFactorRequired: prefs.getBool("twoFactorRequired") ?? false,
         );
 
-        final allowedCompanyIds = prefs
-            .getStringList('selected_allowed_company_ids')
-            ?.map((e) => int.tryParse(e) ?? -1)
-            .where((e) => e > 0)
-            .toList();
+        final allowedCompanyIds =
+            prefs
+                .getStringList('selected_allowed_company_ids')
+                ?.map((e) => int.tryParse(e) ?? -1)
+                .where((e) => e > 0)
+                .toList();
         final accessResult = await PosAccessService.checkAccess(
           client,
           allowedCompanyIds: allowedCompanyIds,
@@ -178,6 +185,9 @@ class _BackendPageState extends State<BackendPage> {
             return;
         }
       } catch (e) {
+        // Signed out: the login screen says why.
+        if (e is SessionRejectedException) return;
+
         // Check if it's a transient network error
         bool isTransientError =
             e.toString().contains('Connection reset by peer') ||
@@ -195,12 +205,8 @@ class _BackendPageState extends State<BackendPage> {
         // Non-transient error or max retries reached
         String detailedError =
             'Error checking POS installation: ${e.toString()}';
-        bool requiresReLogin = false;
 
-        if (e is TwoFactorSessionExpiredException) {
-          detailedError = e.toString();
-          requiresReLogin = true;
-        } else if (e.toString().toLowerCase().contains('runbot')) {
+        if (e.toString().toLowerCase().contains('runbot')) {
           // A Runbot test server blocking this database from the caller's
           // network location — an external access restriction, not
           // something retrying or re-logging in can fix. This account was
@@ -239,7 +245,6 @@ class _BackendPageState extends State<BackendPage> {
             isLoading = false;
             hasError = true;
             errorMessage = detailedError;
-            _requiresReLogin = requiresReLogin;
           });
         }
 
@@ -274,8 +279,8 @@ class _BackendPageState extends State<BackendPage> {
       // FIX: Use userLogin for authentication
       final userLogin = prefs.getString("userLogin");
       final username = prefs.getString("username");
-      final password = prefs.getString("password");
-      final sessionId = prefs.getString("session_id");
+      final password = (await PasswordStore.read());
+      final sessionId = (await SessionStore.read());
 
       final authLogin = userLogin ?? username;
 
@@ -304,7 +309,6 @@ class _BackendPageState extends State<BackendPage> {
         isSystem: prefs.getBool("isSystem") ?? false,
         serverVersion: prefs.getString("serverVersion") ?? "",
         companyId: int.tryParse(prefs.getString("companyId") ?? "1") ?? 1,
-        twoFactorRequired: prefs.getBool("twoFactorRequired") ?? false,
       );
 
       // Fetch user profile image from Odoo
@@ -322,9 +326,7 @@ class _BackendPageState extends State<BackendPage> {
         final userData = userResponse[0];
         final profileImageBase64 = ImageUtils.base64Of(userData['image_1920']);
 
-        if (profileImageBase64 != null &&
-            profileImageBase64 is String &&
-            profileImageBase64.isNotEmpty) {
+        if (profileImageBase64.isNotEmpty) {
           try {
             final imageBytes = base64Decode(profileImageBase64);
             if (ImageUtils.isValidImage(imageBytes)) {
@@ -368,7 +370,7 @@ class _BackendPageState extends State<BackendPage> {
       // FIX: Use userLogin for authentication
       final userLogin = prefs.getString("userLogin");
       final username = prefs.getString("username");
-      final password = prefs.getString("password");
+      final password = (await PasswordStore.read());
 
       final authLogin = userLogin ?? username;
 
@@ -389,7 +391,7 @@ class _BackendPageState extends State<BackendPage> {
         database: dbName,
         username: authLogin,
         password: password,
-        sessionId: prefs.getString("session_id"),
+        sessionId: (await SessionStore.read()),
         userId: userId,
         partnerId: int.tryParse(prefs.getString("partnerId") ?? "0") ?? 0,
         userLogin: prefs.getString("userLogin"),
@@ -399,7 +401,6 @@ class _BackendPageState extends State<BackendPage> {
         isSystem: prefs.getBool("isSystem") ?? false,
         serverVersion: prefs.getString("serverVersion") ?? "",
         companyId: int.tryParse(prefs.getString("companyId") ?? "1") ?? 1,
-        twoFactorRequired: prefs.getBool("twoFactorRequired") ?? false,
       );
 
       // Create new POS session
@@ -426,6 +427,8 @@ class _BackendPageState extends State<BackendPage> {
         }
       } else {}
     } catch (e) {
+      // Signed out: the login screen says why.
+      if (e is SessionRejectedException) return;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Error opening POS session: $e')),
@@ -473,10 +476,10 @@ class _BackendPageState extends State<BackendPage> {
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         decoration: BoxDecoration(
-          color: isDark ? Colors.grey[850] : Colors.white,
+          color: isDark ? Colors.white.withValues(alpha: 0.10) : Colors.white,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: isDark ? Colors.grey[850]! : Colors.grey[200]!,
+            color: isDark ? Colors.transparent : Colors.grey[200]!,
             width: 0.5,
           ),
           boxShadow: [
@@ -529,15 +532,6 @@ class _BackendPageState extends State<BackendPage> {
                           ),
                           overflow: TextOverflow.ellipsis,
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'ID: ${config['id']}',
-                          style: GoogleFonts.manrope(
-                            fontSize: 12,
-                            color: Colors.grey[600],
-                            fontWeight: FontWeight.w400,
-                          ),
-                        ),
                       ],
                     ),
                   ),
@@ -556,7 +550,7 @@ class _BackendPageState extends State<BackendPage> {
                     size: 16,
                     color:
                         isSessionOpen
-                            ? Colors.green
+                            ? const Color(0xFF00A63E)
                             : isClosingControl
                             ? Colors.orange
                             : Colors.grey[600],
@@ -569,10 +563,10 @@ class _BackendPageState extends State<BackendPage> {
                         ? 'Session is closing - confirm cash count'
                         : 'Session is closed',
                     style: GoogleFonts.manrope(
-                      fontSize: 13,
+                      fontSize: 14,
                       color:
                           isSessionOpen
-                              ? Colors.green
+                              ? const Color(0xFF00A63E)
                               : isClosingControl
                               ? Colors.orange
                               : Colors.grey[600],
@@ -588,6 +582,10 @@ class _BackendPageState extends State<BackendPage> {
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppStyle.primaryColor,
                     foregroundColor: Colors.white,
+                    // No drop shadow: it bled into the card's bottom padding
+                    // and made it look tighter than the top.
+                    elevation: 0,
+                    shadowColor: Colors.transparent,
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
@@ -618,7 +616,7 @@ class _BackendPageState extends State<BackendPage> {
                         : 'Open Session',
                     style: GoogleFonts.manrope(
                       fontSize: 16,
-                      fontWeight: FontWeight.w500,
+                      fontWeight: FontWeight.bold,
                     ),
                   ),
                 ),
@@ -630,12 +628,25 @@ class _BackendPageState extends State<BackendPage> {
     );
   }
 
-  Widget _buildStatusBadge(bool isSessionOpen, bool isClosingControl, bool isDark) {
+  Widget _buildStatusBadge(
+    bool isSessionOpen,
+    bool isClosingControl,
+    bool isDark,
+  ) {
     final statusColor =
-        isSessionOpen ? Colors.green : isClosingControl ? Colors.orange : Colors.grey;
-    final textColor = isDark ? Colors.white : statusColor;
+        isSessionOpen
+            ? const Color(0xFF00A63E)
+            : isClosingControl
+            ? Colors.orange
+            : const Color(0xFFEF4444); // closed: red, as in the events app
+    // Active keeps its green in dark mode too; only "Closing" falls back to
+    // the neutral white chip.
+    final useNeutral = isDark && isClosingControl;
+    final textColor = useNeutral ? Colors.white : statusColor;
     final backgroundColor =
-        isDark ? Colors.white.withOpacity(0.15) : statusColor.withOpacity(0.10);
+        useNeutral
+            ? Colors.white.withOpacity(0.15)
+            : statusColor.withOpacity(0.10);
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
@@ -644,26 +655,148 @@ class _BackendPageState extends State<BackendPage> {
         borderRadius: BorderRadius.circular(12),
       ),
       child: Text(
-        isSessionOpen ? 'Active' : isClosingControl ? 'Closing' : 'Closed',
+        isSessionOpen
+            ? 'Active'
+            : isClosingControl
+            ? 'Closing'
+            : 'Closed',
         style: GoogleFonts.manrope(
           fontSize: 11,
-          fontWeight: isDark ? FontWeight.bold : FontWeight.w600,
+          fontWeight: FontWeight.w600,
           color: textColor,
-          letterSpacing: 0.1,
         ),
       ),
     );
   }
 
+  Future<void> _clearAllFilters() async {
+    final archivedChanged = _showArchivedShops;
+    _searchController.clear();
+    setState(() {
+      _searchQuery = '';
+      _showArchivedShops = false;
+      _groupByCompany = false;
+      if (archivedChanged) {
+        isLoading = true;
+        hasError = false;
+      }
+    });
+    if (archivedChanged) await _checkPosInstallation();
+  }
+
+  /// Ghost animation + message, as in the mobo events app's empty state.
+  Widget _buildEmptyState(
+    String message,
+    bool isDark, {
+    bool filtered = false,
+  }) {
+    final short = MediaQuery.sizeOf(context).height < 500;
+    final illustration = short ? 130.0 : 220.0;
+    return LayoutBuilder(
+      builder:
+          (context, constraints) => SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight:
+                    constraints.hasBoundedHeight ? constraints.maxHeight : 0,
+              ),
+              child: Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      height: illustration,
+                      child: Lottie.asset(
+                        'assets/lotties/empty_ghost.json',
+                        width: illustration,
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: Text(
+                        filtered ? 'No results found' : message,
+                        textAlign: TextAlign.center,
+                        style: GoogleFonts.manrope(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: isDark ? Colors.white : Colors.black87,
+                        ),
+                      ),
+                    ),
+                    if (filtered) ...[
+                      const SizedBox(height: 8),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 24),
+                        child: Text(
+                          'Try adjusting your filters or group by',
+                          textAlign: TextAlign.center,
+                          style: GoogleFonts.manrope(
+                            fontSize: 14,
+                            color: isDark ? Colors.white60 : Colors.black54,
+                          ),
+                        ),
+                      ),
+                      SizedBox(height: short ? 20 : 32),
+                      SizedBox(
+                        height: 48,
+                        child: OutlinedButton(
+                          onPressed: _clearAllFilters,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppStyle.primaryColor,
+                            side: const BorderSide(
+                              color: AppStyle.primaryColor,
+                              width: 1.5,
+                            ),
+                            padding: const EdgeInsets.symmetric(horizontal: 24),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          child: Text(
+                            'Clear All Filters',
+                            style: GoogleFonts.manrope(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+    );
+  }
+
+  /// The page under the update dialog, which shows once the store has a
+  /// newer version.
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      AppUpdateAlert(child: _buildPage(context));
+
+  /// The page itself.
+  Widget _buildPage(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final backgroundColor = isDark ? Colors.grey[900]! : Colors.grey[50]!;
+    final backgroundColor =
+        isDark ? const Color(0xFF181A20) : Colors.grey[50]!;
     final textColor = isDark ? Colors.white : Colors.black;
 
     return Scaffold(
       appBar: AppBar(
         toolbarHeight: kToolbarHeight, // 56, same as other Mobo apps
+        // Status bar painted in the page colour so no black strip shows above
+        // the app bar.
+        systemOverlayStyle: SystemUiOverlayStyle(
+          statusBarColor: backgroundColor,
+          systemStatusBarContrastEnforced: false,
+          statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+          statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+        ),
+        elevation: 0,
+        surfaceTintColor: Colors.transparent,
+        centerTitle: false,
         title: Text(
           'Shop',
           style: GoogleFonts.manrope(
@@ -695,80 +828,84 @@ class _BackendPageState extends State<BackendPage> {
               await _checkPosInstallation();
             },
           ),
-          const SizedBox(width: 10),
-          GestureDetector(
-            onTap: () async {
-              await Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder:
-                      (context) => ProfilePage(
-                        onProfilePictureUpdated: _updateProfilePicture,
-                      ),
-                ),
-              );
-              // Reload profile image after returning from profile page
-              await _loadProfileImage();
-              _refreshWebProfile();
-            },
-            child:
-                profilePictureBytes != null
-                    ? Container(
-                      width: 40,
-                      height: 40,
-                      decoration: const BoxDecoration(shape: BoxShape.circle),
-                      child: ClipOval(
-                        child:
-                            (profilePictureBytes != null &&
-                                    ImageUtils.isValidImage(
-                                      profilePictureBytes,
-                                    ))
-                                ? ImageUtils.memory(
-                                  profilePictureBytes!,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (context, error, stackTrace) {
-                                    return Container(
-                                      color:
-                                          isDark
-                                              ? Colors.grey[700]
-                                              : Colors.grey[300],
-                                      child: Icon(
-                                        Icons.person,
+          Container(
+            margin: const EdgeInsets.only(right: 8),
+            child: IconButton(
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder:
+                        (context) => ProfilePage(
+                          profileImageBytes: profilePictureBytes,
+                          onProfilePictureUpdated: _updateProfilePicture,
+                        ),
+                  ),
+                );
+                // Reload profile image after returning from profile page
+                await _loadProfileImage();
+                _refreshWebProfile();
+              },
+              icon:
+                  profilePictureBytes != null
+                      ? Container(
+                        width: 30,
+                        height: 30,
+                        decoration: const BoxDecoration(shape: BoxShape.circle),
+                        child: ClipOval(
+                          child:
+                              (profilePictureBytes != null &&
+                                      ImageUtils.isValidImage(
+                                        profilePictureBytes,
+                                      ))
+                                  ? ImageUtils.memory(
+                                    profilePictureBytes!,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (context, error, stackTrace) {
+                                      return Container(
                                         color:
                                             isDark
-                                                ? Colors.grey[400]
-                                                : Colors.grey,
-                                        size: 20,
-                                      ),
-                                    );
-                                  },
-                                )
-                                : Container(
-                                  color:
-                                      isDark
-                                          ? Colors.grey[700]
-                                          : Colors.grey[300],
-                                  child: Icon(
-                                    Icons.person,
+                                                ? Colors.grey[700]
+                                                : Colors.grey[300],
+                                        child: Icon(
+                                          Icons.person,
+                                          color:
+                                              isDark
+                                                  ? Colors.grey[400]
+                                                  : Colors.grey,
+                                          size: 18,
+                                        ),
+                                      );
+                                    },
+                                  )
+                                  : Container(
                                     color:
-                                        isDark ? Colors.grey[400] : Colors.grey,
-                                    size: 20,
+                                        isDark
+                                            ? Colors.grey[700]
+                                            : Colors.grey[300],
+                                    child: Icon(
+                                      Icons.person,
+                                      color:
+                                          isDark
+                                              ? Colors.grey[400]
+                                              : Colors.grey,
+                                      size: 18,
+                                    ),
                                   ),
-                                ),
+                        ),
+                      )
+                      : CircleAvatar(
+                        radius: 15,
+                        backgroundColor:
+                            isDark ? Colors.grey[700] : Colors.grey[300],
+                        child: Icon(
+                          Icons.person,
+                          color: isDark ? Colors.grey[400] : Colors.grey,
+                          size: 18,
+                        ),
                       ),
-                    )
-                    : CircleAvatar(
-                      radius: 20,
-                      backgroundColor:
-                          isDark ? Colors.grey[700] : Colors.grey[300],
-                      child: Icon(
-                        Icons.person,
-                        color: isDark ? Colors.grey[400] : Colors.grey,
-                        size: 20,
-                      ),
-                    ),
+            ),
           ),
-          const SizedBox(width: 12),
         ],
         backgroundColor: backgroundColor,
         automaticallyImplyLeading: false,
@@ -811,7 +948,13 @@ class _BackendPageState extends State<BackendPage> {
       groupByOptions: [
         FilterGroup(
           title: 'Group By',
-          options: [FilterOption(title: 'Company', value: _groupByCompany)],
+          options: [
+            FilterOption(
+              title: 'Company',
+              value: _groupByCompany,
+              description: 'Group shops by company',
+            ),
+          ],
         ),
       ],
       onApply: (values) async {
@@ -836,6 +979,7 @@ class _BackendPageState extends State<BackendPage> {
   }
 
   Widget _buildBody() {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     if (isLoading) {
       return _buildModernLoading();
     }
@@ -855,9 +999,8 @@ class _BackendPageState extends State<BackendPage> {
               Text(errorMessage, textAlign: TextAlign.center),
               const SizedBox(height: 16),
               ElevatedButton(
-                onPressed:
-                    _requiresReLogin ? _handleLogout : _checkPosInstallation,
-                child: Text(_requiresReLogin ? 'Log In Again' : 'Retry'),
+                onPressed: _checkPosInstallation,
+                child: const Text('Retry'),
               ),
             ],
           ),
@@ -866,18 +1009,22 @@ class _BackendPageState extends State<BackendPage> {
     }
 
     if (posConfigs.isEmpty) {
-      return Center(
-        child: Text(
-          _showArchivedShops
-              ? 'No archived shops found'
-              : 'No POS configurations available',
-        ),
+      return _buildEmptyState(
+        _showArchivedShops
+            ? 'No archived shops found'
+            : 'No POS configurations available',
+        isDark,
+        filtered: _showArchivedShops,
       );
     }
 
     final filteredConfigs = _filteredConfigs;
     if (filteredConfigs.isEmpty) {
-      return Center(child: Text('No shops match "$_searchQuery"'));
+      return _buildEmptyState(
+        'No shops match "$_searchQuery"',
+        isDark,
+        filtered: true,
+      );
     }
 
     if (_groupByCompany) {
@@ -899,9 +1046,10 @@ class _BackendPageState extends State<BackendPage> {
     final groups = <String, List<Map<String, dynamic>>>{};
     for (final c in configs) {
       final companyField = c['company_id'];
-      final companyName = (companyField is List && companyField.length > 1)
-          ? companyField[1].toString()
-          : 'No Company';
+      final companyName =
+          (companyField is List && companyField.length > 1)
+              ? companyField[1].toString()
+              : 'No Company';
       groups.putIfAbsent(companyName, () => []).add(c);
     }
     final sortedKeys = groups.keys.toList()..sort();
@@ -959,7 +1107,8 @@ class _BackendPageState extends State<BackendPage> {
   /// Accounts" reads, cookies) and returns whatever accounts are still
   /// signed in afterward — shared by every flow that logs the current
   /// account out, since which screen to land on next differs per flow.
-  Future<List<Map<String, String>>> _removeCurrentAccountAndGetRemaining() async {
+  Future<List<Map<String, String>>>
+  _removeCurrentAccountAndGetRemaining() async {
     final prefs = await SharedPreferences.getInstance();
     final serverUrl = prefs.getString("uri") ?? '';
     final database = prefs.getString("dbName") ?? '';
@@ -998,6 +1147,13 @@ class _BackendPageState extends State<BackendPage> {
       'dbName': database,
     });
 
+    await PasswordStore.removeAccount(
+      isarKey: accountKey,
+      savedAccountKey: '$userId|$serverUrl|$database',
+    );
+
+    // The account is forgotten, so its session is ended on the server too.
+    await SessionRenewal.endActiveSession();
     await clearCookies();
     await clearSharedPref();
 
@@ -1075,7 +1231,7 @@ class _BackendPageState extends State<BackendPage> {
                 (context) => UserLoginScreen(
                   serverUrl: serverUrl,
                   database: database,
-                  client: OdooClient(serverUrl),
+                  client: OdooClient(serverUrl, httpClient: OdooHttpClient()),
                 ),
           ),
           (Route<dynamic> route) => false,
@@ -1097,13 +1253,17 @@ class _BackendPageState extends State<BackendPage> {
   Future<List<Map<String, String>>> _getSignedAccountsWithCredentials() async {
     final isar = await IsarService.instance;
     final accounts = await isar.signedAccounts.where().findAll();
+    final passwords = await PasswordStore.readIsarPasswords();
     final accountDetails =
         accounts
             .map(
               (account) => {
                 'account': account.accountKey ?? '',
                 'username': account.username ?? '',
-                'password': account.password ?? '',
+                'password':
+                    passwords[account.accountKey ??
+                        '${account.username ?? ''}@${account.database ?? ''}'] ??
+                    '',
                 'serverAddress': account.serverAddress ?? '',
                 'database': account.database ?? '',
                 'userNameDisplay':
@@ -1133,11 +1293,20 @@ class _BackendPageState extends State<BackendPage> {
       await cookieManager.deleteAllCookies();
       await InAppWebViewController.clearAllCache();
 
-      final client = OdooClient(account['serverAddress']!);
-      final response = await client.authenticate(
-        account['database']!,
-        account['username']!,
-        account['password']!,
+      final client = OdooClient(
+        account['serverAddress']!,
+        httpClient: OdooHttpClient(),
+      );
+      final response = await SessionRenewal.renew(
+        client,
+        database: account['database']!,
+        login: account['username']!,
+        password: account['password']!,
+        account: RefusedAccount(
+          url: account['serverAddress']!,
+          database: account['database']!,
+          username: account['username']!,
+        ),
       );
       if (await DatabaseExpiry.isExpired(
         serverUrl: account['serverAddress']!,
@@ -1151,9 +1320,9 @@ class _BackendPageState extends State<BackendPage> {
       }
       final prefs = await SharedPreferences.getInstance();
 
-      await prefs.setString("session_id", response.id);
+      await SessionStore.write(response.id);
       await prefs.setString("username", account['username']!);
-      await prefs.setString("password", account['password']!);
+      await PasswordStore.write(account['password']!);
       await prefs.setString("uri", account['serverAddress']!);
       await prefs.setString("dbName", account['database']!);
       await prefs.setBool("logoutAction", true);
@@ -1187,11 +1356,11 @@ class _BackendPageState extends State<BackendPage> {
         );
       }
     } catch (e) {
+      // Signed out: the login screen says why.
+      if (e is SessionRejectedException) return;
       if (mounted) {
         Navigator.pop(context);
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(
+        ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               e is DatabaseExpiredException
@@ -1211,9 +1380,9 @@ class _BackendPageState extends State<BackendPage> {
       // CRITICAL: Preserve hasSeenGetStarted - user should NEVER see get started again
       final hasSeenGetStarted = prefs.getBool('hasSeenGetStarted');
 
-      await prefs.remove('session_id');
+      await SessionStore.clear();
       await prefs.remove('username');
-      await prefs.remove('password');
+      await PasswordStore.clear();
       await prefs.remove('uri');
       await prefs.remove('dbName');
       await prefs.remove('userId');
@@ -1244,10 +1413,10 @@ class _BackendPageState extends State<BackendPage> {
   Widget _buildModernLoading() {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      color: isDark ? Colors.grey[900] : Colors.grey[50],
+      color: isDark ? const Color(0xFF181A20) : Colors.grey[50],
       child: Center(
         child: LoadingAnimationWidget.staggeredDotsWave(
-          color: isDark ? Colors.white : Color(0xFFC03355),
+          color: AppStyle.primaryColor,
           size: 40,
         ),
       ),

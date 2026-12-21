@@ -48,119 +48,119 @@ class LoginLayout extends StatelessWidget {
             ),
           ),
 
-          // Sales App text at the top
-          SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.only(top: 40),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Image.asset(
-                    'assets/pos-icon.png',
-                    width: 36,
-                    height: 36,
-                    fit: BoxFit.fitWidth,
-                    errorBuilder: (context, error, stackTrace) {
-                      return Icon(
-                        Icons.business,
-                        color: Color(0xFFC03355),
-                        size: 24,
+          // Logo + app name pinned together at the top, form scrolls below
+          Column(
+            children: [
+              SafeArea(
+                bottom: false,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 68),
+                  child: _buildAppHeader(),
+                ),
+              ),
+              Expanded(
+                child: SafeArea(
+                  top: false,
+                  child: LayoutBuilder(
+                    builder: (context, viewportConstraints) {
+                      return SingleChildScrollView(
+                        padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minHeight: viewportConstraints.maxHeight,
+                          ),
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 400),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _buildSignInHeader(),
+                                  const SizedBox(height: 40),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 24.0,
+                                    ),
+                                    child: _themedForm(context),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
                       );
                     },
                   ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'mobo POS',
-                    style: const TextStyle(
-                      fontFamily: 'YaroRg',
-                      color: Colors.white,
-                      fontSize: 24,
-                    ),
-                  ),
-                ],
+                ),
               ),
-            ),
-          ),
-
-          // Main content centered
-          SafeArea(
-            child: LayoutBuilder(
-              builder: (context, viewportConstraints) {
-                return SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16.0,
-                    vertical: 0.0,
-                  ),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      minHeight: viewportConstraints.maxHeight,
-                    ),
-                    child: Align(
-                      alignment: const Alignment(0, -0.05),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 400),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            // Header section (Sign In title and subtitle only)
-                            const SizedBox(height: 40),
-                            _buildSignInHeader(),
-                            const SizedBox(height: 40),
-
-                            // Form section with consistent theme
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 24.0,
-                              ),
-                              child: Theme(
-                                data: Theme.of(context).copyWith(
-                                  inputDecorationTheme: Theme.of(
-                                    context,
-                                  ).inputDecorationTheme.copyWith(
-                                    errorStyle: const TextStyle(
-                                      color: Colors.white,
-                                    ),
-                                    errorBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                      borderSide: BorderSide(
-                                        color: Colors.red[900]!,
-                                        width: 1.0,
-                                      ),
-                                    ),
-                                    focusedErrorBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                      borderSide: const BorderSide(
-                                        color: Colors.white,
-                                        width: 1.5,
-                                      ),
-                                    ),
-                                    enabledBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                      borderSide: BorderSide.none,
-                                    ),
-                                    focusedBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                      borderSide: BorderSide.none,
-                                    ),
-                                  ),
-                                ),
-                                child: child,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
+            ],
           ),
 
           // Back button (if provided)
           if (backButton != null) backButton!,
         ],
       ),
+    );
+  }
+
+  Widget _themedForm(BuildContext context) {
+    return Theme(
+      data: Theme.of(context).copyWith(
+        inputDecorationTheme: Theme.of(context).inputDecorationTheme.copyWith(
+          errorStyle: const TextStyle(color: Colors.white),
+          errorBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: Colors.red[900]!, width: 1.0),
+          ),
+          focusedErrorBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: Colors.white, width: 1.5),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide.none,
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide.none,
+          ),
+        ),
+      ),
+      child: child,
+    );
+  }
+
+  Widget _buildAppHeader() {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        // YaroRg reserves descender room, so the letters sit above the text
+        // box centre; lift the logo by the same amount to share one line.
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Image.asset(
+            'assets/pos-icon.png',
+            width: 36,
+            height: 36,
+            fit: BoxFit.contain,
+            errorBuilder: (context, error, stackTrace) => const Icon(
+              Icons.business,
+              color: Color(0xFFC03355),
+              size: 28,
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        const Text(
+          'mobo POS',
+          style: TextStyle(
+            fontFamily: 'YaroRg',
+            color: Colors.white,
+            fontSize: 24,
+          ),
+        ),
+      ],
     );
   }
 

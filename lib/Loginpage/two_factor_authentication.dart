@@ -2,6 +2,7 @@ import '../services/database_expiry.dart';
 import '../core/image_utils.dart';
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -14,6 +15,10 @@ import '../core/colors/app_colors.dart';
 import '../core/two_factor_auth.dart';
 import '../core/utils/odoo_url.dart';
 import '../services/auth_service.dart';
+import '../services/odoo_server_database.dart';
+import '../services/session_store.dart';
+import '../core/network/device_user_agent.dart';
+import '../core/network/odoo_http_client.dart';
 
 /// Two-factor (TOTP) authentication step, reached when a login attempt's
 /// error can't be explained by any recognized failure (bad credentials,
@@ -75,6 +80,23 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
   bool _recoveredFromBounce = false;
 
   Timer? _autoLoginWatchdog;
+  // deleteAllData() is Android-only; on iOS it throws UnimplementedError,
+  // which aborted the 2FA WebView setup (the login page never loaded and the
+  // screen stayed on the loading state).
+  Future<void> _clearWebStorage() async {
+    try {
+      final storage = WebStorageManager.instance();
+      if (Platform.isAndroid) {
+        await storage.deleteAllData();
+      } else if (Platform.isIOS || Platform.isMacOS) {
+        await storage.removeDataModifiedSince(
+          dataTypes: WebsiteDataType.ALL,
+          date: DateTime.fromMillisecondsSinceEpoch(0),
+        );
+      }
+    } catch (_) {}
+  }
+
   static const Duration _autoLoginTimeout = Duration(seconds: 25);
 
   static const String _desktopUserAgent =
@@ -128,7 +150,10 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
             Positioned.fill(
               child: IgnorePointer(
                 child: Opacity(
-                  opacity: 0.0,
+                  // Not 0.0: a fully transparent platform view is skipped by
+                  // Flutter's compositor on iOS, leaving the WKWebView
+                  // detached from the window and its login form unrendered.
+                  opacity: 0.01,
                   child: InAppWebView(
                     initialUrlRequest: URLRequest(url: WebUri('about:blank')),
                     initialSettings: InAppWebViewSettings(
@@ -165,20 +190,18 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
                         url: WebUri(_serverUrl),
                       );
                       await InAppWebViewController.clearAllCache();
-                      await WebStorageManager.instance().deleteAllData();
+                      await _clearWebStorage();
                       await controller.loadUrl(
                         urlRequest: URLRequest(
+                          // No database named: the server picks its own.
                           url: WebUri(
-                            '$_serverUrl/web/login?db=${widget.database}',
+                            widget.database.isEmpty
+                                ? '$_serverUrl/web/login'
+                                : '$_serverUrl/web/login?db=${widget.database}',
                           ),
                         ),
                       );
                     },
-                    onReceivedServerTrustAuthRequest:
-                        (controller, challenge) async =>
-                            ServerTrustAuthResponse(
-                              action: ServerTrustAuthResponseAction.PROCEED,
-                            ),
                     onReceivedError: (controller, request, error) {
                       if (!mounted || _isAuthenticating) return;
                       setState(() {
@@ -548,7 +571,7 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
 
           login.value = $safeUser;
           password.value = $safePass;
-          if (db) db.value = $safeDb;
+          if (db && $safeDb) db.value = $safeDb;
 
           var btn = form.querySelector('button[type="submit"]');
           if (btn) btn.click();
@@ -561,7 +584,7 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
       final ok = result == true || result == 1 || result == 'true';
       if (ok) _credentialsInjected = true;
       return ok;
-    } catch (_) {
+    } catch (e) {
       return false;
     }
   }
@@ -855,7 +878,7 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('isLoggedIn', false);
-    await prefs.remove('session_id');
+    await SessionStore.clear();
 
     if (!mounted) return;
     navigator.pushNamedAndRemoveUntil('/login', (route) => false);
@@ -894,7 +917,7 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
                     'Content-Type': 'application/json',
                     'Accept': 'application/json',
                     'X-Requested-With': 'XMLHttpRequest',
-                    'User-Agent': _desktopUserAgent,
+                    'User-Agent': DeviceUserAgent.value,
                     'Origin': _serverUrl,
                     'Referer': '$_serverUrl/web',
                     'Cookie': 'session_id=${_sessionId!}',
@@ -932,6 +955,24 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
 
       if (sessionResult == null && sessionRejected) {
         throw Exception('Session is not authenticated');
+      }
+
+      // The database the session went into: the server's own pick when none
+      // was named. Never saved empty.
+      final database =
+          widget.database.isNotEmpty
+              ? widget.database
+              : (sessionResult?['db'] as String? ??
+                  await OdooHttpClient.withClient(
+                    (client) => OdooServerDatabase.databaseOfSession(
+                      serverUrl: _serverUrl,
+                      sessionId: _sessionId!,
+                      client: client,
+                    ),
+                  ) ??
+                  '');
+      if (database.isEmpty) {
+        throw Exception('The session does not name its database');
       }
 
       String? userLogin;
@@ -997,7 +1038,7 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
                   'Content-Type': 'application/json',
                   'Accept': 'application/json',
                   'X-Requested-With': 'XMLHttpRequest',
-                  'User-Agent': _desktopUserAgent,
+                  'User-Agent': DeviceUserAgent.value,
                   'Origin': _serverUrl,
                   'Referer': '$_serverUrl/web',
                   'Cookie': 'session_id=${_sessionId!}',
@@ -1031,7 +1072,7 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
 
       await AuthService().saveAuthenticatedSession(
         url: _serverUrl,
-        database: widget.database,
+        database: database,
         username: widget.username,
         password: widget.password,
         sessionId: _sessionId!,
@@ -1058,7 +1099,7 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
       try {
         await CookieManager.instance().deleteAllCookies();
         await InAppWebViewController.clearAllCache();
-        await WebStorageManager.instance().deleteAllData();
+        await _clearWebStorage();
       } catch (_) {}
 
       if (mounted) {

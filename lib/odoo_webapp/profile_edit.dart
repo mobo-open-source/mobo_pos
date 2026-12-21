@@ -16,6 +16,7 @@ import '../core/style.dart';
 import '../shared/widgets/snackbar.dart';
 import '../services/profile_service.dart';
 import '../services/reset_password_service.dart';
+import '../services/session_renewal.dart';
 
 class ProfileFormPage extends StatefulWidget {
   final Future<void> Function()? refreshProfile;
@@ -105,6 +106,8 @@ class _ProfileFormPageState extends State<ProfileFormPage> {
         }
       }
     } catch (e) {
+      // Signed out: the login screen says why.
+      if (e is SessionRejectedException) return;
       if (mounted) {
         CustomSnackbar.showError(context, 'Unable to load profile: $e');
       }
@@ -140,6 +143,8 @@ class _ProfileFormPageState extends State<ProfileFormPage> {
         await profileService.updateUserProfile({'image_1920': base64String});
       }
     } catch (e) {
+      // Signed out: the login screen says why.
+      if (e is SessionRejectedException) return;
       if (mounted) {
         CustomSnackbar.showError(context, 'Unable to update photo: $e');
       }
@@ -226,6 +231,8 @@ class _ProfileFormPageState extends State<ProfileFormPage> {
         );
       }
     } catch (e) {
+      // Signed out: the login screen says why.
+      if (e is SessionRejectedException) return;
       if (mounted) {
         CustomSnackbar.showError(context, 'Failed to save profile: $e');
       }

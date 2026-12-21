@@ -30,10 +30,10 @@ Mobo POS is a professional mobile application designed to bring the power of Odo
 ##  Screenshots
 
 <div>
-  <img src="images/screenshot1.png" width="200" style="margin:8px;" />
-  <img src="images/screenshot2.png" width="200" style="margin:8px;" />
-  <img src="images/screenshot3.png" width="200" style="margin:8px;" />
-  <img src="images/screenshot4.png" width="200" style="margin:8px;" />
+  <img src="assets/screenshot1.png" width="200" style="margin:8px;" />
+  <img src="assets/screenshot2.png" width="200" style="margin:8px;" />
+  <img src="assets/screenshot3.png" width="200" style="margin:8px;" />
+  <img src="assets/screenshot4.png" width="200" style="margin:8px;" />
 </div>
 
 ##  Technology Stack
@@ -50,7 +50,7 @@ Mobo POS is built using modern technologies to ensure reliability and performanc
 ##  Supported Odoo Versions
 
 Tested and verified on:
-- **Odoo version 14 - 19** (Community & Enterprise)
+- **Odoo version 14 - 20** (Community & Enterprise)
 
 ##  Getting Started
 
@@ -63,8 +63,8 @@ Tested and verified on:
 
 1. **Clone the repository**
    ```bash
-   git clone https://github.com/your-username/mobo_pos-main.git
-   cd mobo_pos-main
+   git clone https://github.com/mobo-open-source/mobo_pos.git
+   cd mobo_pos
    ```
 
 2. **Install dependencies**
@@ -96,7 +96,8 @@ To get started with Mobo POS:
 ##  Maintainers
 
 **Team Mobo at Cybrosys Technologies**
--  [mobo@cybrosys.com](mailto:mobo@cybrosys.com)
+- Email [mobo@cybrosys.com](mailto:mobo@cybrosys.com)
+- Website - https://www.cybrosys.com/mobo/
 
 ## License
 

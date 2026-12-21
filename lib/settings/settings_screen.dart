@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_switch/flutter_switch.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -335,24 +334,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Scaffold(
       backgroundColor: backgroundColor,
       appBar: AppBar(
+        forceMaterialTransparency: true,
         title: Text(
           'Settings',
           style: TextStyle(
-            fontWeight: FontWeight.w600,
-            fontSize: 22,
+            fontWeight: FontWeight.bold,
             color: isDark ? Colors.white : Colors.black,
           ),
         ),
         backgroundColor: backgroundColor,
         elevation: 0,
-        surfaceTintColor: Colors.transparent,
         automaticallyImplyLeading: false,
         leading: IconButton(
           onPressed: () => Navigator.of(context).pop(),
           icon: HugeIcon(
             icon: HugeIcons.strokeRoundedArrowLeft01,
             color: isDark ? Colors.white : Colors.black,
-            size: 28,
           ),
         ),
       ),
@@ -363,7 +360,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           children: [
             // Appearance Section
             _buildSectionCard(context, 'Appearance', [
-              const SizedBox(height: 8),
               _buildSwitchTile(
                 context,
                 'Dark Mode',
@@ -378,7 +374,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   );
                 },
               ),
-              const SizedBox(height: 8),
               _buildSwitchTile(
                 context,
                 'Reduce Motion',
@@ -422,14 +417,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   } else {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
-                        content: Text('Biometric authentication not available on this device'),
+                        content: Text(
+                          'Biometric authentication not available on this device',
+                        ),
                         backgroundColor: Colors.red,
                       ),
                     );
                   }
                 },
               ),
-            ]),
+            ], bottomPadding: _biometricAvailable ? 0 : 14),
 
             // Language & Region Section
             _buildLanguageRegionCard(context),
@@ -443,7 +440,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 HugeIcons.strokeRoundedBuilding06,
                 () => Navigator.push(
                   context,
-                  MaterialPageRoute(builder: (context) => const CompanyProfileScreen()),
+                  MaterialPageRoute(
+                    builder: (context) => const CompanyProfileScreen(),
+                  ),
                 ),
               ),
             ]),
@@ -484,22 +483,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _buildSectionCard(
     BuildContext context,
     String title,
-    List<Widget> children,
-  ) {
+    List<Widget> children, {
+    Widget? headerTrailing,
+    // Extra space under the last row so every card's bottom gap matches the
+    // ~20px gap above its title (rows differ in how much they pad themselves).
+    double bottomPadding = 0,
+  }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardColor = isDark ? const Color(0xFF1F1F1F) : Colors.white;
+    final cardColor = isDark ? const Color(0xFF1E1E1E) : Colors.white;
+    final borderColor = isDark ? Colors.grey[800]! : Colors.grey[200]!;
 
     return Container(
-      padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.only(bottom: 16),
       decoration: BoxDecoration(
         color: cardColor,
         borderRadius: BorderRadius.circular(12),
-        boxShadow: [
+        border: Border.all(color: borderColor, width: 0.5),
+        boxShadow: const [
           BoxShadow(
-            color: isDark ? Colors.black26 : Colors.grey.withOpacity(0.1),
-            blurRadius: 4,
-            offset: const Offset(0, 2),
+            color: Color(0x0D000000),
+            offset: Offset(0, 6),
+            blurRadius: 16,
+            spreadRadius: 2,
           ),
         ],
       ),
@@ -508,15 +513,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              title,
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w600,
-                color: isDark ? Colors.white : Colors.black,
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                        color: isDark ? Colors.white : Colors.black87,
+                      ),
+                    ),
+                  ),
+                  if (headerTrailing != null) headerTrailing,
+                ],
               ),
             ),
             ...children,
+            if (bottomPadding > 0) SizedBox(height: bottomPadding),
           ],
         ),
       ),
@@ -525,7 +543,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _buildLanguageRegionCard(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final cardColor = isDark ? const Color(0xFF1F1F1F) : Colors.white;
 
     final currencyItems =
         _currencies
@@ -534,153 +551,122 @@ class _SettingsScreenState extends State<SettingsScreen> {
             .map((e) => {'full_name': e})
             .toList();
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      margin: const EdgeInsets.only(bottom: 16),
-      decoration: BoxDecoration(
-        color: cardColor,
-        borderRadius: BorderRadius.circular(12),
-        boxShadow: [
-          BoxShadow(
-            color: isDark ? Colors.black26 : Colors.grey.withOpacity(0.1),
-            blurRadius: 4,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Material(
-        type: MaterialType.transparency,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Language & Region',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w600,
-                      color: isDark ? Colors.white : Colors.black,
-                    ),
-                  ),
-                ),
-                IconButton(
-                  icon: Icon(
-                    Icons.refresh,
-                    color: isDark ? Colors.grey[300] : Colors.grey[600],
-                    size: 20,
-                  ),
-                  onPressed: _isLanguageLoading ? null : _loadLanguageAndRegion,
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            _buildDropdownTile(
-              context,
-              'Language',
-              'Select your preferred language',
-              HugeIcons.strokeRoundedTranslate,
-              _language,
-              _languages,
-              'name',
-              (selectedName) async {
-                if (selectedName == null) return;
-                final selectedLang = _languages.firstWhere(
-                  (lang) => lang['name'] == selectedName,
-                  orElse: () => {},
-                );
-                if (selectedLang.isEmpty) return;
-
-                setState(() => _language = selectedName);
-                final prefs = await SharedPreferences.getInstance();
-                await prefs.setString('settings_language', selectedName);
-                final settingService = SettingService();
-                await settingService.initializeClient();
-                final success = await settingService.updateLanguage(
-                  int.tryParse(_userId ?? '') ?? 0,
-                  {'lang': selectedLang['code']},
-                );
-                if (!mounted) return;
-                _languageCode =
-                    (selectedLang['code'] ?? _languageCode).toString();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      success
-                          ? 'Language updated successfully'
-                          : 'Failed to update language. Please try again later.',
-                    ),
-                    backgroundColor:
-                        success ? Theme.of(context).primaryColor : Colors.red,
-                  ),
-                );
-              },
-            ),
-            _buildDropdownTile(
-              context,
-              'Currency',
-              'Default currency for transactions',
-              HugeIcons.strokeRoundedDollar01,
-              _currency,
-              currencyItems,
-              'full_name',
-              (selected) async {
-                if (selected == null) return;
-                setState(() => _currency = selected);
-                final prefs = await SharedPreferences.getInstance();
-                await prefs.setString('settings_currency', selected);
-                if (!mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: const Text('Currency updated successfully'),
-                    backgroundColor: Theme.of(context).primaryColor,
-                  ),
-                );
-              },
-            ),
-            _buildDropdownTile(
-              context,
-              'Timezone',
-              'Your local timezone',
-              HugeIcons.strokeRoundedClock01,
-              _timezone,
-              _timezones,
-              'name',
-              (selectedName) async {
-                if (selectedName == null) return;
-                final selectedTz = _timezones.firstWhere(
-                  (tz) => tz['name'] == selectedName,
-                  orElse: () => {},
-                );
-                if (selectedTz.isEmpty) return;
-
-                setState(() => _timezone = selectedName);
-                final prefs = await SharedPreferences.getInstance();
-                await prefs.setString('settings_timezone', selectedName);
-                final settingService = SettingService();
-                await settingService.initializeClient();
-                final success = await settingService.updateLanguage(
-                  int.tryParse(_userId ?? '') ?? 0,
-                  {'tz': selectedTz['code']},
-                );
-                if (!mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      success
-                          ? 'Timezone updated successfully'
-                          : 'Failed to update timezone. Please try again later.',
-                    ),
-                    backgroundColor:
-                        success ? Theme.of(context).primaryColor : Colors.red,
-                  ),
-                );
-              },
-            ),
-          ],
+    return _buildSectionCard(
+      context,
+      'Language & Region',
+      bottomPadding: 23,
+      headerTrailing: IconButton(
+        tooltip: 'Refresh',
+        icon: Icon(
+          Icons.refresh,
+          color: isDark ? Colors.grey[300] : Colors.grey[600],
+          size: 18,
         ),
+        onPressed: _isLanguageLoading ? null : _loadLanguageAndRegion,
       ),
+      [
+        _buildDropdownTile(
+          context,
+          'Language',
+          'Select your preferred language',
+          HugeIcons.strokeRoundedTranslate,
+          _language,
+          _languages,
+          'name',
+          (selectedName) async {
+            if (selectedName == null) return;
+            final selectedLang = _languages.firstWhere(
+              (lang) => lang['name'] == selectedName,
+              orElse: () => {},
+            );
+            if (selectedLang.isEmpty) return;
+
+            setState(() => _language = selectedName);
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setString('settings_language', selectedName);
+            final settingService = SettingService();
+            await settingService.initializeClient();
+            final success = await settingService.updateLanguage(
+              int.tryParse(_userId ?? '') ?? 0,
+              {'lang': selectedLang['code']},
+            );
+            if (!mounted) return;
+            _languageCode = (selectedLang['code'] ?? _languageCode).toString();
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  success
+                      ? 'Language updated successfully'
+                      : 'Failed to update language. Please try again later.',
+                ),
+                backgroundColor:
+                    success ? Theme.of(context).primaryColor : Colors.red,
+              ),
+            );
+          },
+        ),
+        _buildDropdownTile(
+          context,
+          'Currency',
+          'Default currency for transactions',
+          HugeIcons.strokeRoundedDollar01,
+          _currency,
+          currencyItems,
+          'full_name',
+          (selected) async {
+            if (selected == null) return;
+            setState(() => _currency = selected);
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setString('settings_currency', selected);
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: const Text('Currency updated successfully'),
+                backgroundColor: Theme.of(context).primaryColor,
+              ),
+            );
+          },
+        ),
+        _buildDropdownTile(
+          context,
+          'Timezone',
+          'Your local timezone',
+          HugeIcons.strokeRoundedClock01,
+          _timezone,
+          _timezones,
+          'name',
+          (selectedName) async {
+            if (selectedName == null) return;
+            final selectedTz = _timezones.firstWhere(
+              (tz) => tz['name'] == selectedName,
+              orElse: () => {},
+            );
+            if (selectedTz.isEmpty) return;
+
+            setState(() => _timezone = selectedName);
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setString('settings_timezone', selectedName);
+            final settingService = SettingService();
+            await settingService.initializeClient();
+            final success = await settingService.updateLanguage(
+              int.tryParse(_userId ?? '') ?? 0,
+              {'tz': selectedTz['code']},
+            );
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  success
+                      ? 'Timezone updated successfully'
+                      : 'Failed to update timezone. Please try again later.',
+                ),
+                backgroundColor:
+                    success ? Theme.of(context).primaryColor : Colors.red,
+              ),
+            );
+          },
+        ),
+      ],
     );
   }
 
@@ -695,80 +681,149 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ValueChanged<String?> onChanged,
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final width = MediaQuery.of(context).size.width;
+    final triggerWidth = (width * 0.34).clamp(110.0, 160.0);
+    final popupMenuWidth = (width * 0.75).clamp(240.0, 320.0);
 
-    return ListTile(
-      leading: HugeIcon(
-        icon: icon,
-        color: isDark ? Colors.grey[300] : Colors.black,
-        size: 22,
-      ),
-      title: Text(
-        title,
-        style: TextStyle(
-          fontWeight: FontWeight.normal,
-          fontSize: 15,
-          color: isDark ? Colors.white : Colors.black,
-        ),
-      ),
-      subtitle: Text(
-        subtitle,
-        style: TextStyle(color: isDark ? Colors.grey[400] : Colors.grey[600]),
-      ),
-      trailing: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 120),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          decoration: BoxDecoration(
-            color: isDark ? Colors.white.withOpacity(0.1) : Colors.grey[200],
-            borderRadius: BorderRadius.circular(6),
+    final names = <String>[];
+    for (final e in items) {
+      final n = e[displayKey].toString();
+      if (!names.contains(n)) names.add(n);
+    }
+    final String? current = names.contains(value) ? value : null;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          HugeIcon(
+            icon: icon,
+            color: isDark ? Colors.grey[400] : Colors.black,
+            size: 22,
           ),
-          child:
-              _isLanguageLoading
-                  ? const Padding(
-                    padding: EdgeInsets.all(6),
-                    child: SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                  )
-                  : DropdownButton<String>(
-                    value:
-                        items.any((e) => e[displayKey].toString() == value)
-                            ? value
-                            : null,
-                    hint: Text(
-                      value,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: isDark ? Colors.white : Colors.black87,
-                        fontSize: 12,
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w500,
+                          color: isDark ? Colors.white : Colors.black87,
+                        ),
                       ),
                     ),
-                    items:
-                        items.map((item) {
-                          final itemValue = item[displayKey].toString();
-                          return DropdownMenuItem<String>(
-                            value: itemValue,
-                            child: Text(
-                              itemValue,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: isDark ? Colors.white : Colors.black87,
-                                fontSize: 12,
+                    const SizedBox(width: 8),
+                    _isLanguageLoading
+                        ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                        : SizedBox(
+                          width: triggerWidth,
+                          child: DropdownButtonHideUnderline(
+                            child: DropdownButton<String>(
+                              isExpanded: true,
+                              isDense: true,
+                              value: current,
+                              onChanged: onChanged,
+                              dropdownColor:
+                                  isDark
+                                      ? const Color(0xFF2C2C2C)
+                                      : Colors.white,
+                              borderRadius: BorderRadius.circular(12),
+                              menuMaxHeight: 320,
+                              menuWidth: popupMenuWidth,
+                              icon: Icon(
+                                Icons.arrow_drop_down,
+                                color:
+                                    isDark
+                                        ? Colors.grey[400]
+                                        : Colors.grey[700],
                               ),
+                              hint: Align(
+                                alignment: Alignment.centerRight,
+                                child: Text(
+                                  value,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w500,
+                                    color:
+                                        isDark ? Colors.white : Colors.black87,
+                                  ),
+                                ),
+                              ),
+                              selectedItemBuilder:
+                                  (context) =>
+                                      names
+                                          .map(
+                                            (n) => Align(
+                                              alignment: Alignment.centerRight,
+                                              child: Text(
+                                                n,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 14,
+                                                  fontWeight: FontWeight.w500,
+                                                  color:
+                                                      isDark
+                                                          ? Colors.white
+                                                          : Colors.black87,
+                                                ),
+                                              ),
+                                            ),
+                                          )
+                                          .toList(),
+                              items:
+                                  names
+                                      .map(
+                                        (n) => DropdownMenuItem<String>(
+                                          value: n,
+                                          child: Text(
+                                            n,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              color:
+                                                  isDark
+                                                      ? Colors.white
+                                                      : Colors.black87,
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                      .toList(),
                             ),
-                          );
-                        }).toList(),
-                    onChanged: onChanged,
-                    underline: const SizedBox(),
-                    dropdownColor: isDark ? Colors.grey[850] : Colors.white,
-                    isDense: true,
-                    isExpanded: true,
+                          ),
+                        ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: isDark ? Colors.grey[400] : Colors.grey[600],
                   ),
-        ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 0, vertical: 4),
     );
   }
 
@@ -782,21 +837,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Widget? trailing,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final textColor =
-        isDestructive ? Colors.red : (isDark ? Colors.white : Colors.black);
+    final titleColor =
+        isDestructive
+            ? const Color(0xFFD32F2F)
+            : (isDark ? Colors.white : Colors.black87);
+    final iconColor =
+        isDestructive
+            ? const Color(0xFFD32F2F)
+            : (isDark ? Colors.grey[400]! : Colors.grey[600]!);
 
     return ListTile(
-      leading: HugeIcon(
-        icon: icon,
-        color: isDark ? Colors.grey[400] : Colors.grey[600],
-        size: 22,
-      ),
+      leading: HugeIcon(icon: icon, color: iconColor),
       title: Text(
         title,
         style: TextStyle(
-          fontWeight: FontWeight.normal,
-          fontSize: 15,
-          color: textColor,
+          color: titleColor,
+          fontWeight: isDestructive ? FontWeight.w600 : FontWeight.w500,
         ),
       ),
       subtitle:
@@ -804,12 +860,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ? Text(
                 subtitle,
                 style: TextStyle(
+                  fontSize: 13,
                   color: isDark ? Colors.grey[400] : Colors.grey[600],
                 ),
               )
               : null,
-      trailing: trailing,
+      trailing: trailing ?? const Icon(Icons.chevron_right_rounded),
       onTap: onTap,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
     );
   }
 
@@ -817,68 +875,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
     BuildContext context,
     String title,
     String subtitle,
-    // Either a HugeIcons `List<List<dynamic>>` or a plain Material
-    // `IconData` (fullsuite's own Reduce Motion tile uses Icons.visibility_off,
-    // not a HugeIcon).
+    // Either a HugeIcons `List<List<dynamic>>` or a plain Material `IconData`.
     dynamic icon,
     bool value,
     Function(bool)? onChanged,
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final iconColor = isDark ? Colors.grey[400] : Colors.grey[600];
 
-    return Padding(
-      padding: const EdgeInsets.all(8.0),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
+    return ListTile(
+      leading:
           icon is IconData
-              ? Icon(icon, color: isDark ? Colors.grey[400] : Colors.grey[600])
-              : HugeIcon(
-                icon: icon as List<List<dynamic>>,
-                color: isDark ? Colors.grey[400] : Colors.grey[600],
-              ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 15,
-                    color: isDark ? Colors.white : Colors.black,
-                  ),
-                ),
-                if (subtitle.isNotEmpty)
-                  Text(
-                    subtitle,
-                    softWrap: true,
-                    overflow: TextOverflow.visible,
-                    style: TextStyle(
-                      color: isDark ? Colors.grey[400] : Colors.grey[600],
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          FlutterSwitch(
-            width: 60,
-            activeColor: const Color(0xFFC03355),
-            inactiveColor: isDark ? Colors.black : Colors.white,
-            value: value,
-            onToggle: onChanged ?? (_) {},
-            activeToggleColor: isDark ? Colors.black : Colors.white,
-            inactiveToggleColor: const Color(0xFFC03355),
-            showOnOff: false,
-            switchBorder: Border.all(
-              color: const Color(0xFFC03355).withOpacity(0.7),
-              width: 1.5,
-            ),
-            borderRadius: 30.0,
-          ),
-        ],
+              ? Icon(icon, color: iconColor)
+              : HugeIcon(icon: icon as List<List<dynamic>>, color: iconColor),
+      title: Text(
+        title,
+        style: TextStyle(
+          fontWeight: FontWeight.w500,
+          color: isDark ? Colors.white : Colors.black87,
+        ),
       ),
+      subtitle: Text(
+        subtitle,
+        style: TextStyle(
+          fontSize: 13,
+          color: isDark ? Colors.grey[400] : Colors.grey[600],
+        ),
+      ),
+      trailing: _MoboToggle(value: value, onChanged: onChanged),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
     );
   }
 
@@ -887,108 +912,113 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final textPrimary = isDark ? Colors.white : Colors.black;
     final textSecondary = isDark ? Colors.grey[400] : Colors.grey[600];
 
-    return Column(
-      children: [
-        _buildActionTile(
-          context,
-          'Visit Website',
-          'www.cybrosys.com',
-          HugeIcons.strokeRoundedGlobe02,
-          () => _launchUrl('https://www.cybrosys.com/'),
-        ),
-        _buildActionTile(
-          context,
-          'Contact Us',
-          'info@cybrosys.com',
-          HugeIcons.strokeRoundedMail01,
-          () => _launchUrl('mailto:info@cybrosys.com'),
-        ),
-        _buildActionTile(
-          context,
-          'More Apps',
-          'View our other apps',
-          HugeIcons.strokeRoundedGridView,
-          () {
-            if (Platform.isIOS) {
-              _launchUrl(
-                'https://apps.apple.com/us/developer/cybrosys-technologies/id1805306445',
-              );
-            } else if (Platform.isAndroid) {
-              _launchUrl(
-                'https://play.google.com/store/apps/developer?id=Cybrosys',
-              );
-            }
-          },
-        ),
-        const SizedBox(height: 12),
-        Divider(color: isDark ? Colors.grey[800] : Colors.grey[200]),
-        const SizedBox(height: 8),
-        Text(
-          'Follow Us',
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.w600,
-            color: textPrimary,
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildActionTile(
+            context,
+            'Visit Website',
+            'www.cybrosys.com',
+            HugeIcons.strokeRoundedGlobe02,
+            () => _launchUrl('https://www.cybrosys.com/'),
           ),
-        ),
-        const SizedBox(height: 12),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            _buildSocialButton(
-              context,
-              'assets/facebook.png',
-              const Color(0xFF1877F2),
-              'Facebook',
-              () => _launchUrl('https://www.facebook.com/cybrosystechnologies'),
-            ),
-            _buildSocialButton(
-              context,
-              'assets/linkedin.png',
-              const Color(0xFF0077B5),
-              'LinkedIn',
-              () => _launchUrl('https://www.linkedin.com/company/cybrosys/'),
-            ),
-            _buildSocialButton(
-              context,
-              'assets/instagram.png',
-              const Color(0xFFE4405F),
-              'Instagram',
-              () => _launchUrl('https://www.instagram.com/cybrosystech/'),
-            ),
-            _buildSocialButton(
-              context,
-              'assets/youtube.png',
-              const Color(0xFFFF0000),
-              'YouTube',
-              () => _launchUrl(
-                'https://www.youtube.com/channel/UCKjWLm7iCyOYINVspCSanjg',
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 20),
-        Center(
-          child: Text(
-            '© ${DateTime.now().year} Cybrosys Technologies',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.normal,
-              color: isDark ? Colors.white : Theme.of(context).primaryColor,
+          _buildActionTile(
+            context,
+            'Contact Us',
+            'info@cybrosys.com',
+            HugeIcons.strokeRoundedMail01,
+            () => _launchUrl('mailto:info@cybrosys.com'),
+          ),
+          _buildActionTile(
+            context,
+            'More Apps',
+            'View our other apps',
+            HugeIcons.strokeRoundedGridView,
+            () {
+              if (Platform.isIOS) {
+                _launchUrl(
+                  'https://apps.apple.com/us/developer/cybrosys-technologies/id1805306445',
+                );
+              } else if (Platform.isAndroid) {
+                _launchUrl(
+                  'https://play.google.com/store/apps/developer?id=Cybrosys',
+                );
+              }
+            },
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 16),
+                Divider(color: isDark ? Colors.grey[800] : Colors.grey[200]),
+                const SizedBox(height: 16),
+                Center(
+                  child: Text(
+                    'Follow Us',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w500,
+                      color: textPrimary,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    _buildSocialButton(
+                      context,
+                      'assets/facebook.png',
+                      const Color(0xFF1877F2),
+                      'Facebook',
+                      () => _launchUrl(
+                        'https://www.facebook.com/cybrosystechnologies',
+                      ),
+                    ),
+                    _buildSocialButton(
+                      context,
+                      'assets/linkedin.png',
+                      const Color(0xFF0077B5),
+                      'LinkedIn',
+                      () => _launchUrl(
+                        'https://www.linkedin.com/company/cybrosys/',
+                      ),
+                    ),
+                    _buildSocialButton(
+                      context,
+                      'assets/instagram.png',
+                      const Color(0xFFE4405F),
+                      'Instagram',
+                      () =>
+                          _launchUrl('https://www.instagram.com/cybrosystech/'),
+                    ),
+                    _buildSocialButton(
+                      context,
+                      'assets/youtube.png',
+                      const Color(0xFFFF0000),
+                      'YouTube',
+                      () => _launchUrl(
+                        'https://www.youtube.com/channel/UCKjWLm7iCyOYINVspCSanjg',
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 24),
+                Center(
+                  child: Text(
+                    '© ${DateTime.now().year} Cybrosys Technologies',
+                    style: TextStyle(fontSize: 12, color: textSecondary),
+                  ),
+                ),
+              ],
             ),
           ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          'Odoo Community POS',
-          style: TextStyle(
-            fontSize: 12,
-            color: textSecondary,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -1075,5 +1105,71 @@ class _SettingsScreenState extends State<SettingsScreen> {
       );
       Navigator.of(context).pop(); // Go back to previous screen
     }
+  }
+}
+
+/// Brand toggle used on the Settings switches — same as the Mobo Events
+/// app's `MoboToggle`: a 56×32 pill with a 24px thumb.
+class _MoboToggle extends StatelessWidget {
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  const _MoboToggle({required this.value, this.onChanged});
+
+  static const Color _primary = Color(0xFFC03355);
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Semantics(
+      button: true,
+      toggled: value,
+      child: GestureDetector(
+        onTap: onChanged == null ? null : () => onChanged!(!value),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeInOut,
+          width: 56,
+          height: 32,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            color:
+                value
+                    ? _primary
+                    : (isDark
+                        ? Colors.transparent
+                        : _primary.withValues(alpha: 0.06)),
+            border: Border.all(
+              color: value ? _primary : (isDark ? Colors.grey[400]! : _primary),
+              width: 2,
+            ),
+          ),
+          child: AnimatedAlign(
+            duration: const Duration(milliseconds: 250),
+            curve: Curves.easeInOut,
+            alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 250),
+              curve: Curves.easeInOut,
+              width: 24,
+              height: 24,
+              margin: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: value ? Colors.white : _primary,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.15),
+                    blurRadius: 4,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

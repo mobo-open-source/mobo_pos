@@ -1,12 +1,15 @@
+import 'package:mobo_pos/services/app_lock_observer.dart';
 import 'services/database_expiry.dart';
+import 'services/password_store.dart';
 import 'shared/widgets/snackbar.dart';
-import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:loading_animation_widget/loading_animation_widget.dart';
 import 'package:mobo_pos/services/review_service.dart';
 import 'package:provider/provider.dart';
 import 'Isarmodel/Isar.dart';
 import 'core/navigation/global_keys.dart';
+import 'core/network/device_user_agent.dart';
 import 'odoo_webapp/profile.dart';
 import 'Loginpage/login.dart';
 import 'Loginpage/splash.dart';
@@ -20,31 +23,20 @@ import 'screens/get_started_screen.dart';
 import 'providers/theme_provider.dart';
 import 'core/motion_provider.dart';
 import 'core/company/providers/company_provider.dart';
+import 'services/session_store.dart';
 
 String sessionId = "";
 bool isLoggedIn = false;
 
-// SSL Certificate bypass for development/testing
-// WARNING: This bypasses SSL certificate validation - use only for development!
-class MyHttpOverrides extends HttpOverrides {
-  @override
-  HttpClient createHttpClient(SecurityContext? context) {
-    return super.createHttpClient(context)
-      ..badCertificateCallback = (X509Certificate cert, String host, int port) {
-        return true; // Accept all certificates
-      };
-  }
-}
-
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-
-  // Enable SSL certificate bypass for development/testing
-  // WARNING: Remove this in production or make it configurable
-  HttpOverrides.global = MyHttpOverrides();
+  // Before the first request, so Odoo's Devices list names this phone.
+  await DeviceUserAgent.init();
 
   await IsarService.instance;
+  await PasswordStore.migrateLegacyPasswords();
   DatabaseExpiryObserver.instance.start();
+  AppLockObserver.instance.start();
   runApp(
     MultiProvider(
       providers: [
@@ -213,10 +205,9 @@ class FutureBuilderPage extends StatefulWidget {
   State<FutureBuilderPage> createState() => _FutureBuilderPageState();
 }
 
-class _FutureBuilderPageState extends State<FutureBuilderPage>
-    with WidgetsBindingObserver {
-  bool _isAppInBackground = false;
-  bool _shouldShowBiometric = false;
+class _FutureBuilderPageState extends State<FutureBuilderPage> {
+  // Created once so rebuilds don't re-run the startup checks.
+  late final Future<Map<String, dynamic>> _startup = _futurePath();
 
   @override
   void initState() {
@@ -231,7 +222,7 @@ class _FutureBuilderPageState extends State<FutureBuilderPage>
 
   Future<Map<String, dynamic>> _futurePath() async {
     final prefs = await SharedPreferences.getInstance();
-    var sessionId = prefs.getString("session_id");
+    var sessionId = (await SessionStore.read());
     var serverUrl = prefs.getString("uri") ?? "";
     var database = prefs.getString("database") ?? "";
     var posId = prefs.getInt("pos_id");
@@ -272,7 +263,7 @@ class _FutureBuilderPageState extends State<FutureBuilderPage>
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<Map<String, dynamic>>(
-      future: _futurePath(),
+      future: _startup,
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           // Show loading indicator while waiting

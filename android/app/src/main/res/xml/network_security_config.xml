@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
+    <!-- Cleartext has to stay permitted at the OS level: users connect to
+         on-premise Odoo servers by private IP address (e.g. 192.168.1.20),
+         and this file cannot match IP ranges. The app itself refuses plain
+         HTTP to anything that is not on the user's own network (see
+         ServerUrlPolicy), mirroring iOS's NSAllowsLocalNetworking.
+         HTTPS connections validate certificates against the system trust
+         store. -->
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
-                 <domain-config cleartextTrafficPermitted="true">
-                     <domain>http://10.0.20.252:8015/</domain>
-                 </domain-config>
         </trust-anchors>
     </base-config>
 </network-security-config>

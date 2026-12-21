@@ -7,11 +7,19 @@ import 'package:mobo_pos/Loginpage/login.dart';
 import 'package:mobo_pos/Loginpage/login_layout.dart';
 import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../core/utils/server_url_policy.dart';
+import '../services/odoo_server_database.dart';
+import '../core/network/odoo_http_client.dart';
 
 /// Screen for configuring the Odoo server URL and selecting the target database.
 class ServerSetupScreen extends StatefulWidget {
   final OdooClient? client;
-  const ServerSetupScreen({super.key, this.client});
+
+  /// Shown under the address field until another address is looked up, e.g.
+  /// why the user was signed out.
+  final String? initialMessage;
+
+  const ServerSetupScreen({super.key, this.client, this.initialMessage});
 
   @override
   State<ServerSetupScreen> createState() => _ServerSetupScreenState();
@@ -29,21 +37,48 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
   bool _shouldValidate = false;
   bool _urlHasError = false;
   bool _dbHasError = false;
-  String? _errorMessage;
+  String? _error;
   Timer? _debounceTimer;
   OdooClient? client;
+
+  /// [ServerSetupScreen.initialMessage], until another address is looked up.
+  String? _notice;
+  String? _noticeAddress;
+
+  /// What the form shows under the address: the last error, else [_notice].
+  String? get _errorMessage => _error ?? _notice;
+  set _errorMessage(String? message) => _error = message;
+
+  /// Bumped by every lookup and every change of address or protocol, so an
+  /// answer for an address that has since changed is dropped.
+  int _lookup = 0;
+
+  /// The address the lookup state below belongs to.
+  String _address = '';
+
+  /// The server hides its list (or has none) and a database is settled
+  /// without one: [_selectedDatabase], or the one the server picks itself
+  /// when [_serverPicksDatabase].
+  bool _databaseSettled = false;
+  bool _serverPicksDatabase = false;
+
+  /// The server hides its list and there is no database to settle on.
+  bool _databaseManagerDisabled = false;
 
   // Check if the Next button should be enabled
   bool get _isNextButtonEnabled {
     final hasUrl = _urlController.text.trim().isNotEmpty;
-    final hasValidState = _databases.isEmpty || _selectedDatabase != null;
-    return hasUrl && hasValidState && !_isLoading;
+    final hasValidState =
+        _databaseSettled || _databases.isEmpty || _selectedDatabase != null;
+    return hasUrl && hasValidState && !_databaseManagerDisabled && !_isLoading;
   }
 
   @override
   void initState() {
     super.initState();
     client = widget.client;
+    _notice = widget.initialMessage;
+    _urlController.addListener(_onAddressChanged);
     _loadSavedCredentials();
   }
 
@@ -84,6 +119,7 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
       
       setState(() {
         _urlController.text = cleanUrl;
+        _noticeAddress = cleanUrl.trim();
       });
       
       // Auto-fetch databases for saved URL
@@ -97,6 +133,21 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
     }
   }
 
+  /// Drops what belonged to the previous address once it changes, and any
+  /// lookup still running for it.
+  void _onAddressChanged() {
+    final address = _urlController.text.trim();
+    if (address == _address) return;
+    _address = address;
+    setState(() {
+      _lookup++;
+      _isLoading = false;
+      _databaseSettled = false;
+      _serverPicksDatabase = false;
+      _databaseManagerDisabled = false;
+    });
+  }
+
   // Set protocol
   void _setProtocol(String protocol) {
     setState(() {
@@ -105,6 +156,12 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
       _databases.clear();
       _selectedDatabase = null;
       _errorMessage = null;
+      // Drops any lookup still running for the other protocol.
+      _lookup++;
+      _isLoading = false;
+      _databaseSettled = false;
+      _serverPicksDatabase = false;
+      _databaseManagerDisabled = false;
     });
     // Re-fetch databases when protocol changes if URL is valid
     final trimmed = _urlController.text.trim();
@@ -211,51 +268,119 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
       return;
     }
 
+    // A database settled without the list: go on to sign-in.
+    if (_databaseSettled) {
+      _proceedToLogin();
+      return;
+    }
+
+    final lookup = ++_lookup;
     setState(() {
+      if (trimmedUrl != (_noticeAddress ?? '')) _notice = null;
       _isLoading = true;
       _errorMessage = null;
       _databases.clear();
       _selectedDatabase = null;
+      _databaseSettled = false;
+      _serverPicksDatabase = false;
+      _databaseManagerDisabled = false;
     });
 
     try {
       final baseUrl = _normalizeUrl(trimmedUrl);
+
+      final insecure = ServerUrlPolicy.violation(baseUrl);
+      if (insecure != null) {
+        setState(() {
+          _isLoading = false;
+          _shouldValidate = false;
+          _urlHasError = true;
+          _errorMessage = insecure;
+        });
+        return;
+      }
       
       if (client == null || client!.baseURL != baseUrl) {
-        client = OdooClient(baseUrl);
+        client = OdooClient(baseUrl, httpClient: OdooHttpClient());
       } else {
       }
       
-      final response = await client!
-          .callRPC('/web/database/list', 'call', {})
-          .timeout(const Duration(seconds: 15));
-      
-      
-      if (response == null) {
-        throw Exception('No response from server');
+      List<String> databases = [];
+      var hidden = false;
+      FormatException? unreadable;
+      try {
+        final response = await client!
+            .callRPC('/web/database/list', 'call', {})
+            .timeout(const Duration(seconds: 15));
+
+        if (response == null) {
+          throw Exception('No response from server');
+        }
+
+        // Handle different response formats from different Odoo versions
+        if (response is List) {
+          databases = response.cast<String>();
+        } else if (response is Map && response.containsKey('result')) {
+          final result = response['result'];
+          if (result is List) {
+            databases = result.cast<String>();
+          }
+        } else {
+          // Fallback for other response formats
+          databases =
+              response
+                  .toString()
+                  .split(',')
+                  .map((e) => e.trim())
+                  .where((e) => e.isNotEmpty)
+                  .toList();
+        }
+      } on OdooException {
+        // With list_db = False Odoo refuses the list with an AccessDenied
+        // error.
+        hidden = true;
+      } on FormatException catch (e) {
+        unreadable = e;
       }
 
-      List<String> databases = [];
-      
-      // Handle different response formats from different Odoo versions
-      if (response is List) {
-        databases = response.cast<String>();
-      } else if (response is Map && response.containsKey('result')) {
-        final result = response['result'];
-        if (result is List) {
-          databases = result.cast<String>();
+      if (!mounted || lookup != _lookup) return;
+
+      if (hidden || unreadable != null || databases.isEmpty) {
+        final settled = await _databaseWithoutList(baseUrl);
+        if (!mounted || lookup != _lookup) return;
+        if (settled != null) {
+          await _saveUrlToHistory(baseUrl);
+          if (!mounted || lookup != _lookup) return;
+          setState(() {
+            _isLoading = false;
+            _shouldValidate = false;
+            _urlHasError = false;
+            _errorMessage = null;
+            _databaseSettled = true;
+            _serverPicksDatabase = settled.isEmpty;
+            _selectedDatabase = settled.isEmpty ? null : settled;
+          });
+          return;
         }
-      } else {
-        // Fallback for other response formats
-        databases = response.toString().split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+        if (unreadable != null) throw unreadable;
+        if (hidden) {
+          setState(() {
+            _isLoading = false;
+            _shouldValidate = false;
+            _urlHasError = false;
+            _databaseManagerDisabled = true;
+            // Odoo's own words for a hidden list with no database it picks.
+            _errorMessage =
+                'The database manager has been disabled by the administrator';
+          });
+          return;
+        }
       }
-      
-      
-      if (!mounted) return;
-      
+
       // Save URL to history when successfully connected
       await _saveUrlToHistory(baseUrl);
-      
+      if (!mounted || lookup != _lookup) return;
+
       setState(() {
         _databases = databases;
         _isLoading = false;
@@ -265,7 +390,7 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
       });
       
     } on SocketException catch (e) {
-      if (!mounted) return;
+      if (!mounted || lookup != _lookup) return;
       
       String errorMessage;
       if (e.toString().contains('Network is unreachable')) {
@@ -283,7 +408,7 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
         _errorMessage = errorMessage;
       });
     } on TimeoutException catch (e) {
-      if (!mounted) return;
+      if (!mounted || lookup != _lookup) return;
       
       setState(() {
         _isLoading = false;
@@ -292,7 +417,7 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
         _errorMessage = 'Connection timed out. The server may be slow or unreachable. Please try again.';
       });
     } on OdooException catch (e) {
-      if (!mounted) return;
+      if (!mounted || lookup != _lookup) return;
       
       String errorMessage = _formatOdooError(e);
       
@@ -303,7 +428,7 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
         _errorMessage = errorMessage;
       });
     } on FormatException catch (e) {
-      if (!mounted) return;
+      if (!mounted || lookup != _lookup) return;
       
       String errorMessage;
       if (e.toString().toLowerCase().contains('html')) {
@@ -319,7 +444,7 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
         _errorMessage = errorMessage;
       });
     } on HandshakeException catch (e) {
-      if (!mounted) return;
+      if (!mounted || lookup != _lookup) return;
       
       String errorMessage;
       if (e.toString().contains('CERTIFICATE_VERIFY_FAILED') || 
@@ -336,7 +461,7 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
         _errorMessage = errorMessage;
       });
     } catch (e, stackTrace) {
-      if (!mounted) return;
+      if (!mounted || lookup != _lookup) return;
       
       final errorStr = e.toString().toLowerCase();
       String errorMessage;
@@ -382,6 +507,18 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
     }
   }
 
+  /// The database to settle on when [baseUrl] hides its list or lists
+  /// none: '' when the server picks one itself, else the one last signed
+  /// into there, or null when there is neither.
+  Future<String?> _databaseWithoutList(String baseUrl) async {
+    final picks = await OdooHttpClient.withClient(
+      (client) =>
+          OdooServerDatabase.serverPicksDatabase(baseUrl, client: client),
+    );
+    if (picks) return '';
+    return OdooServerDatabase.rememberedDatabase(baseUrl);
+  }
+
   // Handle database field animation when databases are fetched
   void _handleDatabaseAnimation() {
     // Animation removed - using simple show/hide logic
@@ -404,7 +541,8 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
     }
     
     await prefs.setStringList('urlHistory', history);
-    
+
+    if (!mounted) return;
     setState(() {
       _urlHistory = _parseUrlHistory(history);
     });
@@ -432,7 +570,8 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
   // Proceed to login page
   /// Validates selections and navigates to the login screen.
   void _proceedToLogin() {
-    if (_selectedDatabase == null || _selectedDatabase!.isEmpty) {
+    if (!_serverPicksDatabase &&
+        (_selectedDatabase == null || _selectedDatabase!.isEmpty)) {
       setState(() {
         _errorMessage = 'Please select a database';
       });
@@ -447,19 +586,23 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
     }
 
     String url = _getFullUrl();
+    // Empty when the server picks the database: sign-in learns its name.
+    final database = _serverPicksDatabase ? '' : _selectedDatabase!;
 
     // Save server details
-    _saveServerDetails(url, _selectedDatabase!);
+    _saveServerDetails(url, database);
 
     // Navigate to login screen
     Navigator.pushReplacement(
       context,
       MaterialPageRoute(
-        builder: (context) => LoginPage(
-          serverUrl: url,
-          database: _selectedDatabase!,
-          client: client,
-        ),
+        builder:
+            (context) => LoginPage(
+              serverUrl: url,
+              database: database,
+              client: client,
+              serverPicksDatabase: _serverPicksDatabase,
+            ),
       ),
     );
   }
@@ -468,7 +611,7 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
   Future<void> _saveServerDetails(String url, String database) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('uri', url);
-    await prefs.setString('database', database);
+    if (database.isNotEmpty) await prefs.setString('database', database);
   }
 
   @override
@@ -526,7 +669,7 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
             });
             
             // Only start validation if URL is not empty
-            final trimmed = value?.trim() ?? '';
+            final trimmed = value.trim();
             if (trimmed.isNotEmpty) {
               // Start debounce timer for network validation and database fetching
               _debounceTimer = Timer(const Duration(milliseconds: 1200), () {

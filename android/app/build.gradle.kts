@@ -33,25 +33,56 @@ android {
         versionName = flutter.versionName
     }
 
-    // Load keystore properties
+    // Release signing. Credentials come from android/key.properties (git-ignored)
+    // or, for CI, from environment variables, so the build does not depend on
+    // one developer's machine. See docs/RELEASE_SIGNING.md.
+    //
+    // A relative `storeFile` is resolved against the android/ directory.
     val keystoreProperties = Properties()
     val keystorePropertiesFile = rootProject.file("key.properties")
     if (keystorePropertiesFile.exists()) {
         keystoreProperties.load(keystorePropertiesFile.inputStream())
     }
 
+    fun signingValue(propertyName: String, envName: String): String? =
+        keystoreProperties.getProperty(propertyName)?.takeIf { it.isNotBlank() }
+            ?: System.getenv(envName)?.takeIf { it.isNotBlank() }
+
+    val releaseStoreFile = signingValue("storeFile", "MOBO_KEYSTORE_PATH")
+    val releaseStorePassword = signingValue("storePassword", "MOBO_KEYSTORE_PASSWORD")
+    val releaseKeyAlias = signingValue("keyAlias", "MOBO_KEY_ALIAS")
+    val releaseKeyPassword = signingValue("keyPassword", "MOBO_KEY_PASSWORD")
+    val hasReleaseSigning =
+        releaseStoreFile != null &&
+            releaseStorePassword != null &&
+            releaseKeyAlias != null &&
+            releaseKeyPassword != null &&
+            rootProject.file(releaseStoreFile).exists()
+
     signingConfigs {
-        // Use a proper release signing config based on key.properties
-        if (keystoreProperties.isNotEmpty()) {
+        if (hasReleaseSigning) {
             create("release") {
-                val storeFilePath = keystoreProperties.getProperty("storeFile")
-                if (!storeFilePath.isNullOrBlank()) {
-                    storeFile = file(storeFilePath)
-                }
-                storePassword = keystoreProperties.getProperty("storePassword")
-                keyAlias = keystoreProperties.getProperty("keyAlias")
-                keyPassword = keystoreProperties.getProperty("keyPassword")
+                storeFile = rootProject.file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
             }
+        }
+    }
+
+    // Never produce an unsigned (or debug-signed) release by accident.
+    gradle.taskGraph.whenReady {
+        val buildsRelease = allTasks.any {
+            it.path.startsWith(":app:") &&
+                (it.name == "assembleRelease" || it.name == "bundleRelease")
+        }
+        if (buildsRelease && !hasReleaseSigning) {
+            throw GradleException(
+                "Release signing is not configured, or the keystore file was not found. " +
+                    "Create android/key.properties (see android/key.properties.example) " +
+                    "or set MOBO_KEYSTORE_PATH, MOBO_KEYSTORE_PASSWORD, MOBO_KEY_ALIAS and " +
+                    "MOBO_KEY_PASSWORD. See docs/RELEASE_SIGNING.md."
+            )
         }
     }
 

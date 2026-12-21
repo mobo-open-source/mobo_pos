@@ -39,7 +39,6 @@ class _MoboCheckboxState extends State<MoboCheckbox> {
   Widget build(BuildContext context) {
     final primary = AppStyle.primaryColor;
     final isDisabled = widget.onChanged == null;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return MouseRegion(
       onEnter: (_) => setState(() => _hovering = true),
@@ -54,20 +53,20 @@ class _MoboCheckboxState extends State<MoboCheckbox> {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(widget.radius),
             border: Border.all(
-              color: isDark ? Colors.white : primary,
+              color: primary,
               width: 2,
             ),
             color: widget.value
-                ? (isDark ? Colors.white : primary)
+                ? primary
                 : (_hovering
-                    ? (isDark ? Colors.white : primary.withOpacity(0.10))
+                    ? primary.withValues(alpha: 0.10)
                     : Colors.transparent),
           ),
           child: widget.value
               ? Icon(
                   Icons.check_rounded,
                   size: widget.size * 0.75,
-                  color: isDark ? Colors.black : Colors.white,
+                  color: Colors.white,
                 )
               : null,
         ),

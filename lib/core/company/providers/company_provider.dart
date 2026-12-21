@@ -3,6 +3,8 @@ import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../services/auth_service.dart';
+import '../../../services/session_store.dart';
+import '../../../services/password_store.dart';
 
 /// State management provider for multi-company handling, mirroring the
 /// company switcher in the Mobo CRM app but adapted to this app's
@@ -56,8 +58,8 @@ class CompanyProvider extends ChangeNotifier {
     final serverUrl = prefs.getString('uri');
     final dbName = prefs.getString('dbName');
     final userId = int.tryParse(prefs.getString('userId') ?? '');
-    final password = prefs.getString('password');
-    final sessionId = prefs.getString('session_id');
+    final password = (await PasswordStore.read());
+    final sessionId = (await SessionStore.read());
     final authLogin = prefs.getString('userLogin') ?? prefs.getString('username');
 
     if (serverUrl == null ||
@@ -87,7 +89,6 @@ class CompanyProvider extends ChangeNotifier {
       isSystem: prefs.getBool('isSystem') ?? false,
       serverVersion: prefs.getString('serverVersion') ?? '',
       companyId: int.tryParse(prefs.getString('companyId') ?? '1') ?? 1,
-      twoFactorRequired: prefs.getBool('twoFactorRequired') ?? false,
     );
   }
 

@@ -12,8 +12,12 @@ import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../Isarmodel/user_profile.dart';
 import '../Isarmodel/Isar.dart';
+import '../services/odoo_server_database.dart';
 import '../services/storage_service.dart';
 import 'login_layout.dart';
+import '../services/session_store.dart';
+import '../services/password_store.dart';
+import '../core/utils/server_url_policy.dart';
 
 /// Screen for logging into a specific server and database with user credentials.
 class UserLoginScreen extends StatefulWidget {
@@ -105,6 +109,14 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
       return;
     }
 
+    final insecure = ServerUrlPolicy.violation(widget.serverUrl);
+    if (insecure != null) {
+      setState(() {
+        _errorMessage = insecure;
+      });
+      return;
+    }
+
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -148,6 +160,10 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
         throw const DatabaseExpiredException();
       }
       await DatabaseExpiry.unmarkExpired(widget.serverUrl, widget.database);
+      await OdooServerDatabase.rememberDatabase(
+        widget.serverUrl,
+        widget.database,
+      );
 
       // Fetch company information
       int? companyId;
@@ -266,7 +282,7 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
       }
 
       // Clear invalid session data
-      await prefs.remove('session_id');
+      await SessionStore.clear();
       await prefs.remove('companyId');
       await prefs.remove('allowedCompanies');
       
@@ -284,7 +300,7 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
       
       String errorMessage = 'Connection timed out. The server may be slow or unreachable. Please try again.';
 
-      await prefs.remove('session_id');
+      await SessionStore.clear();
       await prefs.remove('companyId');
       await prefs.remove('allowedCompanies');
       
@@ -307,7 +323,7 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
         errorMessage = 'Server sent invalid data. Please verify this is an Odoo server.';
       }
 
-      await prefs.remove('session_id');
+      await SessionStore.clear();
       await prefs.remove('companyId');
       await prefs.remove('allowedCompanies');
       
@@ -334,7 +350,7 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
         errorMessage = _formatOdooError(e);
       }
 
-      await prefs.remove('session_id');
+      await SessionStore.clear();
       await prefs.remove('companyId');
       await prefs.remove('allowedCompanies');
       
@@ -358,7 +374,7 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
         errorMessage = 'SSL handshake failed. Try using HTTP instead of HTTPS or contact your administrator.';
       }
 
-      await prefs.remove('session_id');
+      await SessionStore.clear();
       await prefs.remove('companyId');
       await prefs.remove('allowedCompanies');
       
@@ -379,7 +395,7 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
           : _formatLoginError(e);
 
       // Clear invalid session data
-      await prefs.remove('session_id');
+      await SessionStore.clear();
       await prefs.remove('companyId');
       await prefs.remove('allowedCompanies');
       
@@ -458,9 +474,9 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
       Map<String, dynamic> userData,
       Map<String, dynamic> availableFields,
       ) async {
-    await prefs.setString("session_id", session.id.toString());
+    await SessionStore.write(session.id.toString());
     await prefs.setString("username", _usernameController.text.trim());
-    await prefs.setString("password", _passwordController.text);
+    await PasswordStore.write(_passwordController.text);
     await prefs.setString("uri", widget.serverUrl);
     await prefs.setString("dbName", widget.database);
     await prefs.setString("database", widget.database);
