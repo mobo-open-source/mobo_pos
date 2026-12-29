@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+/// Reads the images Odoo sends as base64.
 class ImageUtils {
   /// Base64 payload of a binary field value from `read`/`search_read`.
   /// Odoo 20 returns binary fields as `{content, size, filename}`; earlier

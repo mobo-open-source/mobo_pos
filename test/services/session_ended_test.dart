@@ -76,6 +76,8 @@ FakeHandler _odoo({
         return const FakeReply(200, accessDeniedList);
       case '/web/login':
         return const FakeReply(200, loginForm);
+      case '/web/health':
+        return const FakeReply(200, '{"status": "pass"}');
     }
     return const FakeReply(404, 'Not Found');
   };
@@ -407,7 +409,10 @@ void main() {
                   {'id': 2},
                 ],
               }),
-              {'set-cookie': 'session_id=sid-rotated; Path=/; HttpOnly'},
+              {
+                'content-type': 'application/json',
+                'set-cookie': 'session_id=sid-rotated; Path=/; HttpOnly',
+              },
             ),
       ),
     )..serve();

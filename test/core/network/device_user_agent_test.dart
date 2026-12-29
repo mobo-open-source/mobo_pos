@@ -122,7 +122,11 @@ void main() {
         request.response
           ..statusCode = 200
           ..headers.contentType = ContentType.json
-          ..write('{"jsonrpc": "2.0", "id": 1, "result": []}')
+          ..write(
+            request.uri.path == '/web/session/get_session_info'
+                ? '{"jsonrpc": "2.0", "id": 1, "result": {"uid": 2}}'
+                : '{"jsonrpc": "2.0", "id": 1, "result": []}',
+          )
           ..close();
       });
     });

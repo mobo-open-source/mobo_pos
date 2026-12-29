@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -40,7 +41,7 @@ class AuthService {
     final insecure = ServerUrlPolicy.violation(url);
     if (insecure != null) throw const InsecureServerException();
     try {
-      final client = OdooClient(url, httpClient: OdooHttpClient());
+      final client = OdooClient(url, httpClient: OdooHttpClient(JsonCookiesClient()));
       final session = await client.authenticate(database, username, password);
 
       final userData = await client.callKw({
@@ -156,8 +157,7 @@ class AuthService {
   /// ([SessionRenewal.withSession]), never replaced by a password sign-in:
   /// when the server has ended it (Odoo's "Log out" of the device, a changed
   /// database) the account is signed out and [SessionRejectedException] is
-  /// thrown. Only an account with no stored session signs in with
-  /// [password]; see [SessionRenewal.renew].
+  /// thrown.
   Future<OdooClient> getAuthenticatedClient({
     required String url,
     required String database,
@@ -200,23 +200,29 @@ class AuthService {
           return await SessionRenewal.withSession(url, probeSession, (
             probeClient,
           ) async {
-            await probeClient.callKw({
-              'model': 'res.users',
-              'method': 'search_read',
-              'args': [
-                [
-                  ['id', '=', userId],
-                ],
-              ],
-              'kwargs': {
-                'fields': ['id'],
-                'limit': 1,
-              },
-            });
+            await probeClient
+                .callKw({
+                  'model': 'res.users',
+                  'method': 'search_read',
+                  'args': [
+                    [
+                      ['id', '=', userId],
+                    ],
+                  ],
+                  'kwargs': {
+                    'fields': ['id'],
+                    'limit': 1,
+                  },
+                })
+                .timeout(const Duration(seconds: 20));
             return probeClient;
           });
         } catch (e) {
-          if (attempt >= 2 || !SessionRenewal.isNetworkError(e)) rethrow;
+          if (attempt >= 2 ||
+              e is TimeoutException ||
+              !SessionRenewal.isNetworkError(e)) {
+            rethrow;
+          }
           await Future.delayed(const Duration(milliseconds: 600));
         }
       }
@@ -225,14 +231,8 @@ class AuthService {
     if (ServerUrlPolicy.violation(url) != null) {
       throw const InsecureServerException();
     }
-    final client = OdooClient(url, httpClient: OdooHttpClient());
-    await SessionRenewal.renew(
-      client,
-      database: database,
-      login: username,
-      password: password,
-    );
-    return client;
+    // Signed out meanwhile: only the user signs in again.
+    throw OdooSessionExpiredException(SessionRenewal.message);
   }
 
   /// The generic fallback message every login-error classifier in this app

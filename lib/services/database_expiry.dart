@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../Loginpage/login.dart';
 import '../core/navigation/global_keys.dart';
 import '../shared/widgets/snackbar.dart';
+import 'session_renewal.dart';
 import 'session_store.dart';
 import '../core/network/odoo_http_client.dart';
 import '../core/network/device_user_agent.dart';
@@ -80,6 +81,7 @@ class DatabaseExpiry {
             'Accept': 'application/json',
             'Cookie': 'session_id=$sessionId',
             'User-Agent': DeviceUserAgent.value,
+            ...skipSessionRotationHeader,
           },
           body: jsonEncode({
             'jsonrpc': '2.0',
@@ -117,10 +119,11 @@ class DatabaseExpiry {
     return null;
   }
 
-  /// Whether the database behind a *saved* account has expired. The saved
-  /// session id is often stale, so sign in again with the stored credentials
-  /// for a fresh session first. Unreachable servers / failed sign-ins count
-  /// as "not expired" - only a confirmed expiry hides an account.
+  /// Whether the database behind a *saved* account has expired, asked with its
+  /// saved session. Only an account saved without one signs in with its
+  /// password, and that session is ended again: a sign-in for each check would
+  /// fill Odoo's Devices list. Unreachable servers / failed sign-ins count as
+  /// "not expired" - only a confirmed expiry hides an account.
   static Future<bool> isAccountExpired({
     required String url,
     required String database,
@@ -130,8 +133,6 @@ class DatabaseExpiry {
   }) async {
     if (url.isEmpty) return false;
     if (await isMarkedExpired(url, database)) return true;
-    // 1. The saved session - works for 2FA accounts, which can't sign in
-    //    again with a password alone.
     if (sessionId.isNotEmpty) {
       try {
         if (await isExpired(serverUrl: url, sessionId: sessionId)) {
@@ -139,16 +140,17 @@ class DatabaseExpiry {
           return true;
         }
       } catch (_) {}
+      return false;
     }
-    // 2. Fresh sign-in, for when the saved session has gone stale.
     if (database.isEmpty || username.isEmpty) return false;
     OdooClient? client;
     try {
-      client = OdooClient(url, httpClient: OdooHttpClient());
+      client = OdooClient(url, httpClient: OdooHttpClient(JsonCookiesClient()));
       final session = await client
           .authenticate(database, username, password)
           .timeout(const Duration(seconds: 15));
       final expired = await isExpired(serverUrl: url, sessionId: session.id);
+      SessionRenewal.endServerSession(url, session.id);
       if (expired) await markExpired(url, database);
       return expired;
     } catch (e) {
@@ -244,6 +246,13 @@ class DatabaseExpiry {
       final database = prefs.getString('database') ?? prefs.getString('dbName') ?? '';
       if (sessionId.isEmpty || url.isEmpty) return false;
       if (!await isExpired(serverUrl: url, sessionId: sessionId)) return false;
+      // The answer is about the account that was in use when it was asked for.
+      if (prefs.getString('uri') != url ||
+          (prefs.getString('database') ?? prefs.getString('dbName') ?? '') !=
+              database ||
+          await SessionStore.read() == null) {
+        return false;
+      }
 
       await markExpired(url, database);
       await clearStoredSession();

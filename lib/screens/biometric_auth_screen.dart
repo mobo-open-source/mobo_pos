@@ -5,6 +5,7 @@ import 'package:hugeicons/hugeicons.dart';
 import 'package:logging/logging.dart';
 import '../services/biometric_service.dart';
 
+/// The app lock: asks for a fingerprint, face or device PIN.
 class BiometricAuthScreen extends StatefulWidget {
   final VoidCallback? onAuthenticationSuccess;
   final bool useStandardFonts;

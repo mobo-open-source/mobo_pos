@@ -8,7 +8,6 @@ import 'package:isar_community/isar.dart' hide FilterGroup;
 import 'package:loading_animation_widget/loading_animation_widget.dart';
 import 'package:mobo_pos/Isarmodel/user_profile.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:mobo_pos/odoo_webapp/webapp.dart';
 import 'package:mobo_pos/ui/dialogs/app_dialogs.dart';
 import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -35,6 +34,7 @@ import '../services/password_store.dart';
 import '../shared/widgets/dialogs/app_update_alert.dart';
 import '../core/network/odoo_http_client.dart';
 
+/// Lists the points of sale the user can open.
 class BackendPage extends StatefulWidget {
   @override
   _BackendPageState createState() => _BackendPageState();
@@ -419,9 +419,6 @@ class _BackendPageState extends State<BackendPage> {
         // Track significant event: New POS Session Opened
         ReviewService().trackSignificantEvent();
 
-        // Verify the POS ID was saved
-        final savedPosId = prefs.getInt("pos_id");
-
         if (mounted) {
           Navigator.pushReplacementNamed(context, '/webapp');
         }
@@ -456,9 +453,6 @@ class _BackendPageState extends State<BackendPage> {
         if (isSessionOpen || isClosingControl) {
           final prefs = await SharedPreferences.getInstance();
           await prefs.setInt("pos_id", config['id']);
-
-          // Verify the POS ID was saved
-          final savedPosId = prefs.getInt("pos_id");
 
           // Track significant event: POS Session Continued
           ReviewService().trackSignificantEvent();
@@ -595,9 +589,6 @@ class _BackendPageState extends State<BackendPage> {
                     if (isSessionOpen || isClosingControl) {
                       final prefs = await SharedPreferences.getInstance();
                       await prefs.setInt("pos_id", config['id']);
-
-                      // Verify the POS ID was saved
-                      final savedPosId = prefs.getInt("pos_id");
 
                       if (mounted) {
                         Navigator.pushReplacementNamed(context, '/webapp');
@@ -1231,7 +1222,7 @@ class _BackendPageState extends State<BackendPage> {
                 (context) => UserLoginScreen(
                   serverUrl: serverUrl,
                   database: database,
-                  client: OdooClient(serverUrl, httpClient: OdooHttpClient()),
+                  client: OdooClient(serverUrl, httpClient: OdooHttpClient(JsonCookiesClient())),
                 ),
           ),
           (Route<dynamic> route) => false,
@@ -1295,19 +1286,22 @@ class _BackendPageState extends State<BackendPage> {
 
       final client = OdooClient(
         account['serverAddress']!,
-        httpClient: OdooHttpClient(),
+        httpClient: OdooHttpClient(JsonCookiesClient()),
       );
-      final response = await SessionRenewal.renew(
-        client,
+      final target = RefusedAccount(
+        url: account['serverAddress']!,
         database: account['database']!,
-        login: account['username']!,
-        password: account['password']!,
-        account: RefusedAccount(
-          url: account['serverAddress']!,
-          database: account['database']!,
-          username: account['username']!,
-        ),
+        username: account['username']!,
       );
+      final response =
+          await SessionRenewal.savedSession(target) ??
+          await SessionRenewal.renew(
+            client,
+            database: account['database']!,
+            login: account['username']!,
+            password: account['password']!,
+            account: target,
+          );
       if (await DatabaseExpiry.isExpired(
         serverUrl: account['serverAddress']!,
         sessionId: response.id,

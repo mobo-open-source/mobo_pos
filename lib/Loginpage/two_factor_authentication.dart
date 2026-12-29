@@ -884,6 +884,9 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
     navigator.pushNamedAndRemoveUntil('/login', (route) => false);
   }
 
+  /// Odoo sends `false` for a text that is not set, such as the timezone.
+  static String? _text(Object? value) => value is String ? value : null;
+
   Future<void> _saveSessionData({Map<String, dynamic>? sessionInfo}) async {
     try {
       if (_sessionId == null || _sessionId!.isEmpty) {
@@ -921,6 +924,7 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
                     'Origin': _serverUrl,
                     'Referer': '$_serverUrl/web',
                     'Cookie': 'session_id=${_sessionId!}',
+                    ...skipSessionRotationHeader,
                   },
                   body: jsonEncode({
                     'jsonrpc': '2.0',
@@ -991,20 +995,20 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
         userId =
             sessionResult['uid'] is int ? sessionResult['uid'] as int : null;
         userLogin =
-            (sessionResult['username'] as String?) ??
-            (sessionResult['login'] as String?) ??
+            _text(sessionResult['username']) ??
+            _text(sessionResult['login']) ??
             widget.username;
-        userName = (sessionResult['name'] as String?) ?? widget.username;
+        userName = _text(sessionResult['name']) ?? widget.username;
         userLang =
-            (sessionResult['lang'] as String?) ??
-            (userContext?['lang'] as String?) ??
+            _text(sessionResult['lang']) ??
+            _text(userContext?['lang']) ??
             'en_US';
         userTz =
-            (sessionResult['tz'] as String?) ??
-            (userContext?['tz'] as String?) ??
+            _text(sessionResult['tz']) ??
+            _text(userContext?['tz']) ??
             '';
         isSystem = (sessionResult['is_system'] as bool?) ?? false;
-        serverVersion = (sessionResult['server_version'] as String?) ?? '';
+        serverVersion = _text(sessionResult['server_version']) ?? '';
 
         final rawPartnerId = sessionResult['partner_id'];
         partnerId =
@@ -1042,6 +1046,7 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
                   'Origin': _serverUrl,
                   'Referer': '$_serverUrl/web',
                   'Cookie': 'session_id=${_sessionId!}',
+                  ...skipSessionRotationHeader,
                 },
                 body: jsonEncode({
                   'jsonrpc': '2.0',

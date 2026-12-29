@@ -26,7 +26,6 @@ class ServerSetupScreen extends StatefulWidget {
 }
 
 class _ServerSetupScreenState extends State<ServerSetupScreen> {
-  final _formKey = GlobalKey<FormState>();
   final _urlController = TextEditingController();
   
   String _selectedProtocol = 'https://';
@@ -70,7 +69,11 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
     final hasUrl = _urlController.text.trim().isNotEmpty;
     final hasValidState =
         _databaseSettled || _databases.isEmpty || _selectedDatabase != null;
-    return hasUrl && hasValidState && !_databaseManagerDisabled && !_isLoading;
+    return hasUrl &&
+        hasValidState &&
+        !_databaseManagerDisabled &&
+        !_isLoading &&
+        !(_debounceTimer?.isActive ?? false);
   }
 
   @override
@@ -247,10 +250,14 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
   // Validate URL and fetch databases
   /// Validates the entered URL and fetches the list of available databases from the server.
   Future<void> _validateUrlAndFetchDatabases() async {
+    // A lookup still due for this address would repeat this one.
+    _debounceTimer?.cancel();
     final trimmedUrl = _urlController.text.trim();
     
     // If URL is empty or invalid, don't proceed
     if (trimmedUrl.isEmpty || !_isValidUrl(trimmedUrl)) {
+      // Next was off while the lookup was due.
+      if (mounted) setState(() {});
       return;
     }
 
@@ -301,7 +308,7 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
       }
       
       if (client == null || client!.baseURL != baseUrl) {
-        client = OdooClient(baseUrl, httpClient: OdooHttpClient());
+        client = OdooClient(baseUrl, httpClient: OdooHttpClient(JsonCookiesClient()));
       } else {
       }
       
@@ -383,6 +390,8 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
 
       setState(() {
         _databases = databases;
+        // The database last used may be another server's.
+        if (!databases.contains(_selectedDatabase)) _selectedDatabase = null;
         _isLoading = false;
         _shouldValidate = false;
         _urlHasError = false;
@@ -407,7 +416,7 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
         _selectedDatabase = null;
         _errorMessage = errorMessage;
       });
-    } on TimeoutException catch (e) {
+    } on TimeoutException {
       if (!mounted || lookup != _lookup) return;
       
       setState(() {
@@ -460,7 +469,7 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
         _selectedDatabase = null;
         _errorMessage = errorMessage;
       });
-    } catch (e, stackTrace) {
+    } catch (e) {
       if (!mounted || lookup != _lookup) return;
       
       final errorStr = e.toString().toLowerCase();
@@ -514,16 +523,12 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
     final picks = await OdooHttpClient.withClient(
       (client) =>
           OdooServerDatabase.serverPicksDatabase(baseUrl, client: client),
-    );
+    ).timeout(const Duration(seconds: 15), onTimeout: () => false);
     if (picks) return '';
     return OdooServerDatabase.rememberedDatabase(baseUrl);
   }
 
   // Handle database field animation when databases are fetched
-  void _handleDatabaseAnimation() {
-    // Animation removed - using simple show/hide logic
-  }
-
   // Save URL to history when successfully connected
   Future<void> _saveUrlToHistory(String url) async {
     final prefs = await SharedPreferences.getInstance();

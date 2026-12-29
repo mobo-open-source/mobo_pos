@@ -41,9 +41,17 @@ FakeReply _databaseChanged(String method, Uri url) {
       return const FakeReply(200, accessDeniedList);
     case '/web/login':
       return const FakeReply(200, loginForm);
+    case '/web/health':
+      return const FakeReply(200, '{"status": "pass"}');
   }
   return const FakeReply(404, 'Not Found');
 }
+
+/// [_databaseChanged], with the saved password turned down.
+FakeReply _passwordRefused(String method, Uri url) =>
+    url.path == '/web/session/authenticate'
+        ? FakeReply.error('odoo.exceptions.AccessDenied', 'Access Denied')
+        : _databaseChanged(method, url);
 
 /// Counts the routes pushed on the app's navigator.
 class _Pushes extends NavigatorObserver {
@@ -123,7 +131,7 @@ void main() {
     tester,
   ) async {
     await _signedIn();
-    FakeOdooServer(_databaseChanged).serve();
+    FakeOdooServer(_passwordRefused).serve();
     final pushes = await _openApp(tester);
 
     // Several calls find the session dead at the same time.
@@ -152,6 +160,23 @@ void main() {
       tester.widget<LoginButton>(find.byType(LoginButton)).isEnabled,
       isTrue,
     );
+  });
+
+  testWidgets('a sign-in to a database that is gone keeps the account', (
+    tester,
+  ) async {
+    await _signedIn();
+    FakeOdooServer(_databaseChanged).serve();
+    final pushes = await _openApp(tester);
+
+    final call = _renew();
+    await _settle(tester);
+
+    expect(await call(), isA<OdooException>());
+    expect(pushes.count, 0);
+    expect(find.text('POS'), findsOneWidget);
+    final saved = await StorageService().getAccounts();
+    expect(saved.map((a) => a['uri']), containsAll([_url, _otherUrl]));
   });
 
   testWidgets('a dead stored session whose database is gone signs out', (

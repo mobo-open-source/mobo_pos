@@ -58,6 +58,18 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
   /// that has since changed is dropped.
   int _lookup = 0;
 
+  /// The address the lookup state belongs to. The field also reports moves of
+  /// the cursor, which must not drop a server that was found.
+  String _address = '';
+
+  /// The database saved with a tapped address suggestion, picked once the
+  /// server lists it.
+  String? _historyDatabase;
+
+  /// Whether the typed address is still being looked up, or about to be.
+  bool get _lookingUp =>
+      _isFetchingDatabases || (_debounce?.isActive ?? false);
+
   /// The server hides its list (or has none) and the database is the one
   /// it picks itself, learnt at sign-in.
   bool _serverPicksDatabase = false;
@@ -168,6 +180,14 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
 
   void _onUrlChanged() {
     final pendingProtocol = _pendingProtocol;
+    final address = _urlController.text.trim();
+    if (address == _address &&
+        (pendingProtocol == null || pendingProtocol == selectedProtocol)) {
+      _pendingProtocol = null;
+      return;
+    }
+    _address = address;
+    _historyDatabase = null;
     if (pendingProtocol != null) {
       _pendingProtocol = null;
       if (selectedProtocol != pendingProtocol) {
@@ -200,6 +220,9 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
     _debounce = Timer(const Duration(milliseconds: 500), () {
       if (_urlController.text.isNotEmpty) {
         _fetchDatabaseList();
+      } else {
+        // Next was off while the lookup was due.
+        setState(() {});
       }
     });
   }
@@ -211,7 +234,11 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
     if (entry == null) return;
     setState(() {
       if ((entry['db'] ?? '').isNotEmpty) {
-        _selectedDatabase = entry['db'];
+        if (_databases.contains(entry['db'])) {
+          _selectedDatabase = entry['db'];
+        } else {
+          _historyDatabase = entry['db'];
+        }
       }
       _usernameController.text = entry['username'] ?? '';
       _passwordController.clear();
@@ -221,6 +248,8 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
   /// Fetches the list of databases for the current URL.
   Future<void> _fetchDatabaseList() async {
     final lookup = ++_lookup;
+    // A lookup still due for this address would repeat this one.
+    _debounce?.cancel();
     try {
       setState(() {
         _isFetchingDatabases = true;
@@ -279,7 +308,9 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
             if (!mounted || lookup != _lookup) return;
 
             setState(() {
-              if (currentDb != null && _databases.contains(currentDb)) {
+              if (_databases.contains(_historyDatabase)) {
+                _selectedDatabase = _historyDatabase;
+              } else if (currentDb != null && _databases.contains(currentDb)) {
                 _selectedDatabase = currentDb;
               } else if (_databases.isNotEmpty) {
                 _selectedDatabase = _databases.first;
@@ -366,7 +397,7 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
     final picks = await OdooHttpClient.withClient(
       (client) =>
           OdooServerDatabase.serverPicksDatabase(baseUrl, client: client),
-    );
+    ).timeout(const Duration(seconds: 15), onTimeout: () => false);
     if (picks) return '';
     return OdooServerDatabase.rememberedDatabase(baseUrl);
   }
@@ -524,7 +555,7 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
       final client = OdooClient(
         url,
         sessionId: formSession,
-        httpClient: OdooHttpClient(),
+        httpClient: OdooHttpClient(JsonCookiesClient()),
       );
       if (formSession == null) {
         await client.authenticate(
@@ -936,17 +967,16 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
                           onPressed:
                               _isLoading ||
                                       (_currentStep == 0 &&
-                                          _databaseManagerDisabled)
+                                          (_databaseManagerDisabled ||
+                                              _lookingUp))
                                   ? null
                                   : () {
                                     if (_currentStep == 0) {
                                       if (_loginFormKey.currentState!
                                           .validate()) {
-                                        if (_isFetchingDatabases) {
-                                          setState(() {
-                                            _errorMessage =
-                                                "Please wait while the server is being verified...";
-                                          });
+                                        if (_workingProtocol == null) {
+                                          // No server found there: try again.
+                                          _fetchDatabaseList();
                                           return;
                                         }
                                         if (_databases.isNotEmpty &&

@@ -29,6 +29,7 @@ import '../services/session_store.dart';
 import '../services/password_store.dart';
 import '../core/network/odoo_http_client.dart';
 
+/// The account page: profile, settings, account switching and logout.
 class ProfilePage extends StatefulWidget {
   final Uint8List? profileImageBytes;
   final String? userName;
@@ -1173,7 +1174,7 @@ class _ProfilePageState extends State<ProfilePage> {
           final probeClient = OdooClient(
             url,
             sessionId: probeSession,
-            httpClient: OdooHttpClient(),
+            httpClient: OdooHttpClient(JsonCookiesClient()),
           );
           await probeClient.callKw({
             'model': 'res.users',
@@ -1195,6 +1196,7 @@ class _ProfilePageState extends State<ProfilePage> {
             url,
             storedSessionId,
             probeSession.userId,
+            database: dbName,
           );
           if (!live) {
             await _signInAgain();
@@ -1207,7 +1209,7 @@ class _ProfilePageState extends State<ProfilePage> {
       if (session == null) {
         // No stored session — sign in with the saved password.
         try {
-          final client = OdooClient(url, httpClient: OdooHttpClient());
+          final client = OdooClient(url, httpClient: OdooHttpClient(JsonCookiesClient()));
           session = await SessionRenewal.renew(
             client,
             database: dbName,

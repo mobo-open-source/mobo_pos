@@ -14,6 +14,7 @@ import '../services/session_store.dart';
 import '../services/password_store.dart';
 import '../services/session_renewal.dart';
 
+/// Asks for confirmation, then signs the user out.
 class LogoutDialog extends StatefulWidget {
   final StorageService storageService;
 

@@ -99,6 +99,12 @@ To get started with Mobo POS:
 - Email [mobo@cybrosys.com](mailto:mobo@cybrosys.com)
 - Website - https://www.cybrosys.com/mobo/
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to report a bug or send a change, and
+[SECURITY.md](SECURITY.md) for reporting a security problem. Changes are listed in
+[CHANGELOG.md](CHANGELOG.md).
+
 ## License
 
 This project is primarily licensed under the Apache License 2.0.

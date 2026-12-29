@@ -2,8 +2,6 @@ import '../services/database_expiry.dart';
 import 'pos_popup_screen.dart';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:isolate';
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -11,7 +9,6 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:isar_community/isar.dart';
 import 'package:loading_animation_widget/loading_animation_widget.dart';
 import 'package:mobo_pos/Isarmodel/user_profile.dart';
-import 'package:mobo_pos/odoo_webapp/backend.dart';
 import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:open_file/open_file.dart';
 import 'package:path_provider/path_provider.dart';
@@ -21,7 +18,6 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:shimmer/shimmer.dart';
 import '../Isarmodel/Isar.dart';
 import 'profile.dart';
 import '../Loginpage/server_setup_screen.dart';
@@ -38,6 +34,7 @@ import '../shared/widgets/dialogs/app_update_alert.dart';
 import '../core/network/odoo_http_client.dart';
 import '../core/network/device_user_agent.dart';
 
+/// Odoo's own POS screen, shown in a web view.
 class WebViewApp extends StatefulWidget {
   const WebViewApp({Key? key}) : super(key: key);
 
@@ -147,7 +144,6 @@ class _WebViewAppState extends State<WebViewApp> {
   String? profilePictureBase64;
   Uint8List? profilePictureBytes;
   InAppWebViewController? webViewController;
-  final ReceivePort _port = ReceivePort();
   bool isInitialLoad = true;
   bool _retriedFirstLoad = false;
   bool isLoading = true;
@@ -292,7 +288,7 @@ class _WebViewAppState extends State<WebViewApp> {
       final client = OdooClient(
         serverUrl,
         sessionId: session,
-        httpClient: OdooHttpClient(),
+        httpClient: OdooHttpClient(JsonCookiesClient()),
       );
       try {
         final response = await client.callKw({
@@ -473,6 +469,7 @@ class _WebViewAppState extends State<WebViewApp> {
           'Cookie': 'session_id=$sessionID',
           'Content-Type': 'application/json',
           'User-Agent': DeviceUserAgent.value,
+          ...skipSessionRotationHeader,
         },
       );
 
@@ -522,6 +519,14 @@ class _WebViewAppState extends State<WebViewApp> {
       }
 
       cookieManager = CookieManager.instance();
+      // The web view's own id is newer when Odoo rotated it there after it was
+      // last stored: the old one must not replace it.
+      final prefs = await SharedPreferences.getInstance();
+      sessionID = await SessionRenewal.followWebViewSession(
+        serverUrl,
+        sessionID,
+        int.tryParse(prefs.getString('userId') ?? '') ?? 0,
+      );
       final expiresDate =
           DateTime.now().add(Duration(days: 3)).millisecondsSinceEpoch;
 
@@ -612,19 +617,22 @@ class _WebViewAppState extends State<WebViewApp> {
 
       final client = OdooClient(
         account['serverAddress']!,
-        httpClient: OdooHttpClient(),
+        httpClient: OdooHttpClient(JsonCookiesClient()),
       );
-      final response = await SessionRenewal.renew(
-        client,
+      final target = RefusedAccount(
+        url: account['serverAddress']!,
         database: account['database']!,
-        login: account['username']!,
-        password: account['password']!,
-        account: RefusedAccount(
-          url: account['serverAddress']!,
-          database: account['database']!,
-          username: account['username']!,
-        ),
+        username: account['username']!,
       );
+      final response =
+          await SessionRenewal.savedSession(target) ??
+          await SessionRenewal.renew(
+            client,
+            database: account['database']!,
+            login: account['username']!,
+            password: account['password']!,
+            account: target,
+          );
       if (await DatabaseExpiry.isExpired(
         serverUrl: account['serverAddress']!,
         sessionId: response.id,
@@ -725,7 +733,8 @@ class _WebViewAppState extends State<WebViewApp> {
   /// put back and the POS reloaded. When the server has ended it,
   /// [SessionRenewal] signs the account out to the login screen; the saved
   /// password is never used to sign in again. A server that can't be
-  /// reached keeps the session.
+  /// reached keeps the session. A live session that is lost again within a
+  /// minute goes back to the shop list.
   Future<void> _handleDeadSession() async {
     // A two-factor sign-in for this server is completed in its own page.
     if (_renewingSession || TwoFactorAuth.activeServer == serverUrl) return;
@@ -734,11 +743,11 @@ class _WebViewAppState extends State<WebViewApp> {
       final prefs = await SharedPreferences.getInstance();
       final sessionId = await SessionStore.read() ?? '';
       final last = _lastRenewal;
-      // A live session dropped again within a minute won't last either.
+      // Putting the session back did not help a moment ago.
       final looping =
           last != null &&
           DateTime.now().difference(last) < const Duration(minutes: 1);
-      if (sessionId.isEmpty || looping) {
+      if (sessionId.isEmpty) {
         await SessionRenewal.signOut();
         return;
       }
@@ -749,6 +758,11 @@ class _WebViewAppState extends State<WebViewApp> {
       );
       _lastRenewal = DateTime.now();
       sessionID = live;
+      if (looping) {
+        // The account is still signed in, only this page keeps losing it.
+        await _leavePosForBackend();
+        return;
+      }
       isInitialLoad = true;
       await setCookieHeader();
     } on SessionRejectedException {
@@ -1361,7 +1375,7 @@ class _WebViewAppState extends State<WebViewApp> {
                   final client = OdooClient(
                     serverUrl,
                     sessionId: session,
-                    httpClient: OdooHttpClient(),
+                    httpClient: OdooHttpClient(JsonCookiesClient()),
                   );
                   try {
                     bool isLoggedIn = await isUserLoggedIn(client);

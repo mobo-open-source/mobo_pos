@@ -13,8 +13,8 @@ import '../services/setting_service.dart';
 import '../core/motion_provider.dart';
 import '../providers/theme_provider.dart';
 import '../screens/company_profile_screen.dart';
-import '../ui/dialogs/app_dialogs.dart';
 
+/// The app's settings: appearance, app lock and about.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
@@ -115,33 +115,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _saveSettings() async {
     await BiometricService.setBiometricEnabled(_biometricEnabled);
   }
-
-  // Future<void> _launchUrl(String url) async {
-  //   try {
-  //     final Uri uri = Uri.parse(url);
-  //     if (await canLaunchUrl(uri)) {
-  //       await launchUrl(uri, mode: LaunchMode.externalApplication);
-  //     } else {
-  //       if (mounted) {
-  //         ScaffoldMessenger.of(context).showSnackBar(
-  //           SnackBar(
-  //             content: Text('Could not launch $url'),
-  //             backgroundColor: Colors.red,
-  //           ),
-  //         );
-  //       }
-  //     }
-  //   } catch (e) {
-  //     if (mounted) {
-  //       ScaffoldMessenger.of(context).showSnackBar(
-  //         SnackBar(
-  //           content: Text('Error launching URL: $e'),
-  //           backgroundColor: Colors.red,
-  //         ),
-  //       );
-  //     }
-  //   }
-  // }
 
   Future<void> _launchUrl(String url) async {
     try {
@@ -1084,28 +1057,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Future<void> _showLogoutDialog(BuildContext context) async {
-    final confirmed = await AppDialogs.showConfirm(
-      context,
-      title: 'Confirm Logout',
-      message: 'Are you sure you want to log out? Your session will be ended.',
-      confirmText: 'Log Out',
-      cancelText: 'Cancel',
-      isDestructive: true,
-    );
-
-    if (confirmed == true && context.mounted) {
-      // Here you would implement the actual logout functionality
-      // For now, just show a message and navigate back
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Logout functionality would be implemented here'),
-          backgroundColor: const Color(0xFFC03355),
-        ),
-      );
-      Navigator.of(context).pop(); // Go back to previous screen
-    }
-  }
 }
 
 /// Brand toggle used on the Settings switches — same as the Mobo Events

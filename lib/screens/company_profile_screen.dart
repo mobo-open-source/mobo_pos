@@ -8,6 +8,7 @@ import '../services/session_renewal.dart';
 import '../services/session_store.dart';
 import '../services/password_store.dart';
 
+/// The details of the user's company.
 class CompanyProfileScreen extends StatefulWidget {
   const CompanyProfileScreen({super.key});
 
@@ -252,7 +253,6 @@ class _CompanyProfileScreenState extends State<CompanyProfileScreen> {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final backgroundColor = isDark ? Colors.grey[900]! : Colors.grey[50]!;
-    final cardColor = isDark ? Colors.grey[850] : Colors.white;
 
     return Scaffold(
       backgroundColor: backgroundColor,
@@ -294,6 +294,7 @@ class _CompanyProfileScreenState extends State<CompanyProfileScreen> {
   }
 }
 
+/// The company's details, once loaded.
 class CompanyContentView extends StatelessWidget {
   final Map<String, dynamic> companyData;
   final Widget Function(BuildContext) buildLogoWidget;
@@ -424,6 +425,7 @@ class CompanyContentView extends StatelessWidget {
   }
 }
 
+/// A titled group of [InfoItem]s.
 class InfoCard extends StatelessWidget {
   final String title;
   final List<List<dynamic>> icon;
@@ -497,6 +499,7 @@ class InfoCard extends StatelessWidget {
   }
 }
 
+/// One detail with its icon.
 class InfoItem extends StatelessWidget {
   final List<List<dynamic>> icon;
   final String title;
@@ -561,6 +564,7 @@ class InfoItem extends StatelessWidget {
   }
 }
 
+/// Shown while the company loads.
 class CompanyLoadingView extends StatelessWidget {
   const CompanyLoadingView({super.key});
 
@@ -587,6 +591,7 @@ class CompanyLoadingView extends StatelessWidget {
   }
 }
 
+/// Shown when the company can't be loaded, with a retry button.
 class CompanyErrorView extends StatelessWidget {
   final String errorMessage;
   final VoidCallback onRetry;
@@ -656,6 +661,7 @@ class CompanyErrorView extends StatelessWidget {
   }
 }
 
+/// Shown when Odoo returns no company.
 class NoDataView extends StatelessWidget {
   const NoDataView({super.key});
 

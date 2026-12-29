@@ -85,7 +85,7 @@ class _LoginPageState extends State<LoginPage> {
     if (widget.client != null) {
       client = widget.client;
     } else if (serverUrl.isNotEmpty) {
-      client = OdooClient(serverUrl, httpClient: OdooHttpClient());
+      client = OdooClient(serverUrl, httpClient: OdooHttpClient(JsonCookiesClient()));
     }
 
     // Add listeners to text controllers to update button state
@@ -143,7 +143,7 @@ class _LoginPageState extends State<LoginPage> {
     
     // Initialize client if we have server URL
     if (client == null && serverUrl.isNotEmpty) {
-      client = OdooClient(serverUrl, httpClient: OdooHttpClient());
+      client = OdooClient(serverUrl, httpClient: OdooHttpClient(JsonCookiesClient()));
     }
     
     if (savedUsername != null && savedUsername.isNotEmpty) {
@@ -347,7 +347,7 @@ class _LoginPageState extends State<LoginPage> {
         client = OdooClient(
           serverUrl,
           sessionId: formSession,
-          httpClient: OdooHttpClient(),
+          httpClient: OdooHttpClient(JsonCookiesClient()),
         );
       } on ServerDatabaseTwoFactorRequired {
         if (!mounted) return;
@@ -376,7 +376,7 @@ class _LoginPageState extends State<LoginPage> {
 
     try {
       // Ensure client is initialized
-      client ??= OdooClient(serverUrl, httpClient: OdooHttpClient());
+      client ??= OdooClient(serverUrl, httpClient: OdooHttpClient(JsonCookiesClient()));
 
 
       final session =

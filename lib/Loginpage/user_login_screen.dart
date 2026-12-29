@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:hugeicons/hugeicons.dart';
-import 'package:mobo_pos/odoo_webapp/webapp.dart';
 import 'package:mobo_pos/Loginpage/server_setup_screen.dart';
 import 'package:mobo_pos/Loginpage/reset_password_screen.dart';
 import 'package:odoo_rpc/odoo_rpc.dart';
@@ -293,7 +292,7 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
       }
       
       authClient?.close();
-    } on TimeoutException catch (e) {
+    } on TimeoutException {
       if (mounted) {
         setState(() => _isLoading = false);
       }
@@ -385,7 +384,7 @@ class _UserLoginScreenState extends State<UserLoginScreen> {
       }
       
       authClient?.close();
-    } catch (e, stackTrace) {
+    } catch (e) {
       if (mounted) {
         setState(() => _isLoading = false);
       }

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
+/// The confirmation and message dialogs used across the app.
 class AppDialogs {
   const AppDialogs._();
 
