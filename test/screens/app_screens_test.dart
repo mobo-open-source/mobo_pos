@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mobo_pos/providers/theme_provider.dart';
 import 'package:mobo_pos/screens/get_started_screen.dart';
@@ -10,7 +9,6 @@ import 'package:mobo_pos/Loginpage/user_login_screen.dart';
 import 'package:mobo_pos/Loginpage/reset_password_screen.dart';
 import 'package:mobo_pos/screens/biometric_auth_screen.dart';
 import 'package:dots_indicator/dots_indicator.dart';
-import 'package:hugeicons/hugeicons.dart';
 import 'package:odoo_rpc/odoo_rpc.dart';
 import 'dart:io';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';

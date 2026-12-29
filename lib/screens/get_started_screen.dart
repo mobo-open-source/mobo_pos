@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'package:dots_indicator/dots_indicator.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// Welcome slides shown once, before the first sign-in.
 class GetStartedScreen extends StatefulWidget {
   final bool useStandardFonts;
   const GetStartedScreen({super.key, this.useStandardFonts = false});
@@ -13,19 +15,22 @@ class GetStartedScreen extends StatefulWidget {
 }
 
 class _GetStartedScreenState extends State<GetStartedScreen> {
+  /// Suffix of the slide pictures: iPhone screens on iOS, Android ones elsewhere.
+  static final String _platform = Platform.isIOS ? 'ios' : '';
+
   final List<Map<String, String>> carouselData = [
     {
-      'image': 'assets/CRM1.jpg',
+      'image': 'assets/CRM1$_platform.jpg',
       'title': 'Streamline Your Sales',
       'subtitle': 'Manage your point of sale operations efficiently with Odoo POS',
     },
     {
-      'image': 'assets/CRM2.jpg',
+      'image': 'assets/CRM2$_platform.jpg',
       'title': 'Real-Time Inventory',
       'subtitle': 'Track your inventory in real-time and never run out of stock',
     },
     {
-      'image': 'assets/CRM3.jpg',
+      'image': 'assets/CRM3$_platform.jpg',
       'title': 'Customer Management',
       'subtitle': 'Build lasting relationships with comprehensive customer data',
     },
@@ -40,6 +45,15 @@ class _GetStartedScreenState extends State<GetStartedScreen> {
     super.initState();
     _pageController = PageController();
     _startAutoPlay();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Decode the slides up front so autoplay never shows a blank page.
+    for (final data in carouselData) {
+      precacheImage(AssetImage(data['image']!), context, onError: (_, _) {});
+    }
   }
 
   @override
@@ -134,40 +148,6 @@ class _GetStartedScreenState extends State<GetStartedScreen> {
                   ),
                   child: Column(
                     children: [
-                      // Top section with logo
-                      // Row(
-                      //   children: [
-                      //     Container(
-                      //       padding: const EdgeInsets.all(8),
-                      //       decoration: BoxDecoration(
-                      //         color: const Color(0xFFC03355).withOpacity(0.9),
-                      //         borderRadius: BorderRadius.circular(12),
-                      //       ),
-                      //       child: Icon(
-                      //         Icons.point_of_sale,
-                      //         color: Colors.white,
-                      //         size: isLandscape ? 24 : 28,
-                      //       ),
-                      //     ),
-                      //     const SizedBox(width: 12),
-                      //     Text(
-                      //       'Odoo Community POS',
-                      //       style: GoogleFonts.manrope(
-                      //         fontSize: isLandscape ? 18 : 20,
-                      //         fontWeight: FontWeight.bold,
-                      //         color: Colors.white,
-                      //         shadows: const [
-                      //           Shadow(
-                      //             offset: Offset(0, 2),
-                      //             blurRadius: 4,
-                      //             color: Colors.black54,
-                      //           ),
-                      //         ],
-                      //       ),
-                      //     ),
-                      //   ],
-                      // ),
-
                       // Spacer to push content to bottom
                       const Spacer(),
 

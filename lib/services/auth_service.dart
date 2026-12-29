@@ -1,4 +1,11 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
 import 'database_expiry.dart';
+import 'odoo_server_database.dart';
+import 'session_renewal.dart';
 import 'package:isar_community/isar.dart';
 import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,20 +16,7 @@ import 'storage_service.dart';
 import 'session_store.dart';
 import 'password_store.dart';
 import '../core/utils/server_url_policy.dart';
-
-/// Thrown by [AuthService.getAuthenticatedClient] when the stored session for
-/// a 2FA-enabled account is no longer valid. Unlike a regular account, a
-/// plain `client.authenticate(db, login, password)` retry can never succeed
-/// here — Odoo returns `{'uid': null}` instead of raising, which the
-/// `odoo_rpc` package's session parser then crashes on trying to read
-/// `user_context` off (`type 'Null' is not a subtype of type
-/// 'Map<String, dynamic>'`). Callers must catch this and route the user back
-/// through a fresh login (and TOTP challenge) instead of retrying.
-class TwoFactorSessionExpiredException implements Exception {
-  @override
-  String toString() =>
-      'Your two-factor authentication session has expired. Please log in again.';
-}
+import '../core/network/odoo_http_client.dart';
 
 /// Service providing authentication logic for Odoo and local biometrics.
 class AuthService {
@@ -47,7 +41,7 @@ class AuthService {
     final insecure = ServerUrlPolicy.violation(url);
     if (insecure != null) throw const InsecureServerException();
     try {
-      final client = OdooClient(url);
+      final client = OdooClient(url, httpClient: OdooHttpClient(JsonCookiesClient()));
       final session = await client.authenticate(database, username, password);
 
       final userData = await client.callKw({
@@ -97,9 +91,59 @@ class AuthService {
     }
   }
 
+  /// Signs in with [login] and [password] on the database [url]'s server
+  /// picks itself, through Odoo's login form, and returns that session.
+  ///
+  /// The app keeps this session as its sign-in: signing in again by name
+  /// would leave a second device in Odoo's Devices list. Throws what
+  /// [OdooServerDatabase.signInOnServerDatabase] throws.
+  Future<OdooSession> signInOnServerDatabase({
+    required String url,
+    required String login,
+    required String password,
+  }) {
+    return OdooHttpClient.withClient((client) async {
+      final signedIn = await OdooServerDatabase.signInOnServerDatabase(
+        serverUrl: url,
+        login: login,
+        password: password,
+        client: client,
+      );
+      return _sessionOf(client, url, signedIn.sessionId);
+    });
+  }
+
+  /// The signed-in [OdooSession] [sessionId], as Odoo's session info
+  /// describes it.
+  static Future<OdooSession> _sessionOf(
+    http.Client client,
+    String url,
+    String sessionId,
+  ) async {
+    final response = await client
+        .post(
+          Uri.parse('${Uri.parse(url).origin}/web/session/get_session_info'),
+          headers: {
+            'Content-Type': 'application/json',
+            'Cookie': 'session_id=$sessionId',
+          },
+          body: jsonEncode({
+            'jsonrpc': '2.0',
+            'method': 'call',
+            'params': <String, dynamic>{},
+          }),
+        )
+        .timeout(const Duration(seconds: 20));
+    final decoded = jsonDecode(response.body);
+    final info = decoded is Map ? decoded['result'] : null;
+    if (info is! Map<String, dynamic> || info['uid'] is! int) {
+      throw OdooException('The sign-in did not complete.');
+    }
+    return OdooSession.fromSessionInfo({...info, 'id': sessionId});
+  }
+
   /// Returns an [OdooClient] that's authenticated for the given account,
-  /// reusing the stored session first and only falling back to a plain
-  /// password [OdooClient.authenticate] when that session is stale.
+  /// on its stored session.
   ///
   /// This must be used anywhere the app needs a fresh authenticated client
   /// for an already-logged-in account (checking installed modules, loading
@@ -107,13 +151,13 @@ class AuthService {
   /// `client.authenticate(db, login, password)` directly: for a 2FA-enabled
   /// account, that password-only call can never succeed — Odoo returns
   /// `{'uid': null}` rather than an error, which crashes deep inside
-  /// `odoo_rpc`'s session parsing — and even for a non-2FA account it's an
-  /// unnecessary re-authentication when the existing session still works.
+  /// `odoo_rpc`'s session parsing.
   ///
-  /// Throws [TwoFactorSessionExpiredException] when the stored session is
-  /// stale and [twoFactorRequired] is true, since a password retry would
-  /// crash rather than fail cleanly; the caller should route the user back
-  /// through a fresh login instead of retrying.
+  /// A stored session that fails like a dead one is checked with the server
+  /// ([SessionRenewal.withSession]), never replaced by a password sign-in:
+  /// when the server has ended it (Odoo's "Log out" of the device, a changed
+  /// database) the account is signed out and [SessionRejectedException] is
+  /// thrown.
   Future<OdooClient> getAuthenticatedClient({
     required String url,
     required String database,
@@ -129,77 +173,66 @@ class AuthService {
     bool isSystem = false,
     String serverVersion = '',
     int companyId = 1,
-    bool twoFactorRequired = false,
   }) async {
     if (sessionId != null && sessionId.isNotEmpty) {
+      final probeSession = OdooSession(
+        id: sessionId,
+        userId: userId,
+        partnerId: partnerId,
+        userLogin:
+            (userLogin != null && userLogin.isNotEmpty) ? userLogin : username,
+        userName:
+            (userName != null && userName.isNotEmpty) ? userName : username,
+        userLang: userLang,
+        userTz: userTz,
+        isSystem: isSystem,
+        dbName: database,
+        serverVersion: serverVersion,
+        companyId: companyId,
+        allowedCompanies: const [],
+      );
       // A freshly-established session (e.g. right after the TOTP webview
       // tears down and this client's first request races its network
-      // stack) can fail once for reasons that have nothing to do with the
-      // session itself. Retry a couple of times before concluding the
-      // session is actually dead — for a 2FA account that conclusion means
-      // forcing the user through a full TOTP challenge again, so it must
-      // not be reached on a one-off transient blip.
-      for (var attempt = 0; attempt < 3; attempt++) {
+      // stack) can fail once on the network. Retry a couple of times before
+      // giving up; the session itself is kept either way.
+      for (var attempt = 0; ; attempt++) {
         try {
-          final probeSession = OdooSession(
-            id: sessionId,
-            userId: userId,
-            partnerId: partnerId,
-            userLogin:
-                (userLogin != null && userLogin.isNotEmpty)
-                    ? userLogin
-                    : username,
-            userName:
-                (userName != null && userName.isNotEmpty) ? userName : username,
-            userLang: userLang,
-            userTz: userTz,
-            isSystem: isSystem,
-            dbName: database,
-            serverVersion: serverVersion,
-            companyId: companyId,
-            allowedCompanies: const [],
-          );
-          final probeClient = OdooClient(url, sessionId: probeSession);
-          await probeClient.callKw({
-            'model': 'res.users',
-            'method': 'search_read',
-            'args': [
-              [
-                ['id', '=', userId],
-              ],
-            ],
-            'kwargs': {
-              'fields': ['id'],
-              'limit': 1,
-            },
+          return await SessionRenewal.withSession(url, probeSession, (
+            probeClient,
+          ) async {
+            await probeClient
+                .callKw({
+                  'model': 'res.users',
+                  'method': 'search_read',
+                  'args': [
+                    [
+                      ['id', '=', userId],
+                    ],
+                  ],
+                  'kwargs': {
+                    'fields': ['id'],
+                    'limit': 1,
+                  },
+                })
+                .timeout(const Duration(seconds: 20));
+            return probeClient;
           });
-          return probeClient;
         } catch (e) {
-          if (e is OdooException &&
-              e.message.toLowerCase().contains('access')) {
-            // A real permission error, not a dead session — surface it
-            // immediately rather than masking it as "session expired".
+          if (attempt >= 2 ||
+              e is TimeoutException ||
+              !SessionRenewal.isNetworkError(e)) {
             rethrow;
           }
-          if (attempt < 2) {
-            await Future.delayed(const Duration(milliseconds: 600));
-            continue;
-          }
-          // Stored session is genuinely stale — fall through below.
+          await Future.delayed(const Duration(milliseconds: 600));
         }
       }
-    }
-
-    if (twoFactorRequired) {
-      throw TwoFactorSessionExpiredException();
     }
 
     if (ServerUrlPolicy.violation(url) != null) {
       throw const InsecureServerException();
     }
-    final client = OdooClient(url);
-    await client.authenticate(database, username, password);
-    return client;
+    // Signed out meanwhile: only the user signs in again.
+    throw OdooSessionExpiredException(SessionRenewal.message);
   }
 
   /// The generic fallback message every login-error classifier in this app
@@ -304,6 +337,7 @@ class AuthService {
       throw const DatabaseExpiredException();
     }
     await DatabaseExpiry.unmarkExpired(url, database);
+    await OdooServerDatabase.rememberDatabase(url, database);
     final prefs = await SharedPreferences.getInstance();
     final resolvedUserLogin = userLogin ?? username;
     final resolvedUserName = userName ?? username;

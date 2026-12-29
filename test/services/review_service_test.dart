@@ -1,8 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobo_pos/services/review_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:mockito/annotations.dart';
-import 'package:mockito/mockito.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

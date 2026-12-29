@@ -3,12 +3,12 @@ import 'services/database_expiry.dart';
 import 'services/password_store.dart';
 import 'shared/widgets/snackbar.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:loading_animation_widget/loading_animation_widget.dart';
 import 'package:mobo_pos/services/review_service.dart';
 import 'package:provider/provider.dart';
 import 'Isarmodel/Isar.dart';
 import 'core/navigation/global_keys.dart';
+import 'core/network/device_user_agent.dart';
 import 'odoo_webapp/profile.dart';
 import 'Loginpage/login.dart';
 import 'Loginpage/splash.dart';
@@ -29,6 +29,8 @@ bool isLoggedIn = false;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Before the first request, so Odoo's Devices list names this phone.
+  await DeviceUserAgent.init();
 
   await IsarService.instance;
   await PasswordStore.migrateLegacyPasswords();
@@ -52,6 +54,7 @@ Future<void> main() async {
   );
 }
 
+/// The root widget: themes and routes.
 class MyApp extends StatelessWidget {
   const MyApp({super.key});
 
@@ -195,6 +198,7 @@ class MyApp extends StatelessWidget {
   }
 }
 
+/// Decides the first screen: welcome slides, sign-in, the app lock or the POS.
 class FutureBuilderPage extends StatefulWidget {
   const FutureBuilderPage({super.key});
 
@@ -231,7 +235,8 @@ class _FutureBuilderPageState extends State<FutureBuilderPage> {
       expired = await DatabaseExpiry.isExpired(
         serverUrl: serverUrl,
         sessionId: sessionId,
-      );
+        // A server that does not answer must not hold the app on this screen.
+      ).timeout(const Duration(seconds: 15), onTimeout: () => false);
       if (expired) {
         await DatabaseExpiry.clearStoredSession();
         sessionId = null;

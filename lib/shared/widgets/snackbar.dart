@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../core/colors/app_colors.dart';
 import '../../core/navigation/global_keys.dart';
 
+/// The tone of a [CustomSnackbar].
 enum SnackbarType {
   info,
   success,
@@ -9,6 +10,7 @@ enum SnackbarType {
   error,
 }
 
+/// Short message shown at the bottom of the screen.
 class CustomSnackbar {
   static void show({
     required BuildContext context,
@@ -210,6 +212,7 @@ class CustomSnackbar {
   }
 }
 
+/// Icon and colours of one [SnackbarType].
 class _SnackbarColors {
   final IconData icon;
   final Color iconColor;

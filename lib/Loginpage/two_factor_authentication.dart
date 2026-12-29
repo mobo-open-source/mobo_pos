@@ -15,7 +15,10 @@ import '../core/colors/app_colors.dart';
 import '../core/two_factor_auth.dart';
 import '../core/utils/odoo_url.dart';
 import '../services/auth_service.dart';
+import '../services/odoo_server_database.dart';
 import '../services/session_store.dart';
+import '../core/network/device_user_agent.dart';
+import '../core/network/odoo_http_client.dart';
 
 /// Two-factor (TOTP) authentication step, reached when a login attempt's
 /// error can't be explained by any recognized failure (bad credentials,
@@ -190,8 +193,11 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
                       await _clearWebStorage();
                       await controller.loadUrl(
                         urlRequest: URLRequest(
+                          // No database named: the server picks its own.
                           url: WebUri(
-                            '$_serverUrl/web/login?db=${widget.database}',
+                            widget.database.isEmpty
+                                ? '$_serverUrl/web/login'
+                                : '$_serverUrl/web/login?db=${widget.database}',
                           ),
                         ),
                       );
@@ -565,7 +571,7 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
 
           login.value = $safeUser;
           password.value = $safePass;
-          if (db) db.value = $safeDb;
+          if (db && $safeDb) db.value = $safeDb;
 
           var btn = form.querySelector('button[type="submit"]');
           if (btn) btn.click();
@@ -878,6 +884,9 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
     navigator.pushNamedAndRemoveUntil('/login', (route) => false);
   }
 
+  /// Odoo sends `false` for a text that is not set, such as the timezone.
+  static String? _text(Object? value) => value is String ? value : null;
+
   Future<void> _saveSessionData({Map<String, dynamic>? sessionInfo}) async {
     try {
       if (_sessionId == null || _sessionId!.isEmpty) {
@@ -911,10 +920,11 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
                     'Content-Type': 'application/json',
                     'Accept': 'application/json',
                     'X-Requested-With': 'XMLHttpRequest',
-                    'User-Agent': _desktopUserAgent,
+                    'User-Agent': DeviceUserAgent.value,
                     'Origin': _serverUrl,
                     'Referer': '$_serverUrl/web',
                     'Cookie': 'session_id=${_sessionId!}',
+                    ...skipSessionRotationHeader,
                   },
                   body: jsonEncode({
                     'jsonrpc': '2.0',
@@ -951,6 +961,24 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
         throw Exception('Session is not authenticated');
       }
 
+      // The database the session went into: the server's own pick when none
+      // was named. Never saved empty.
+      final database =
+          widget.database.isNotEmpty
+              ? widget.database
+              : (sessionResult?['db'] as String? ??
+                  await OdooHttpClient.withClient(
+                    (client) => OdooServerDatabase.databaseOfSession(
+                      serverUrl: _serverUrl,
+                      sessionId: _sessionId!,
+                      client: client,
+                    ),
+                  ) ??
+                  '');
+      if (database.isEmpty) {
+        throw Exception('The session does not name its database');
+      }
+
       String? userLogin;
       String? userName;
       String? userLang;
@@ -967,20 +995,20 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
         userId =
             sessionResult['uid'] is int ? sessionResult['uid'] as int : null;
         userLogin =
-            (sessionResult['username'] as String?) ??
-            (sessionResult['login'] as String?) ??
+            _text(sessionResult['username']) ??
+            _text(sessionResult['login']) ??
             widget.username;
-        userName = (sessionResult['name'] as String?) ?? widget.username;
+        userName = _text(sessionResult['name']) ?? widget.username;
         userLang =
-            (sessionResult['lang'] as String?) ??
-            (userContext?['lang'] as String?) ??
+            _text(sessionResult['lang']) ??
+            _text(userContext?['lang']) ??
             'en_US';
         userTz =
-            (sessionResult['tz'] as String?) ??
-            (userContext?['tz'] as String?) ??
+            _text(sessionResult['tz']) ??
+            _text(userContext?['tz']) ??
             '';
         isSystem = (sessionResult['is_system'] as bool?) ?? false;
-        serverVersion = (sessionResult['server_version'] as String?) ?? '';
+        serverVersion = _text(sessionResult['server_version']) ?? '';
 
         final rawPartnerId = sessionResult['partner_id'];
         partnerId =
@@ -1014,10 +1042,11 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
                   'Content-Type': 'application/json',
                   'Accept': 'application/json',
                   'X-Requested-With': 'XMLHttpRequest',
-                  'User-Agent': _desktopUserAgent,
+                  'User-Agent': DeviceUserAgent.value,
                   'Origin': _serverUrl,
                   'Referer': '$_serverUrl/web',
                   'Cookie': 'session_id=${_sessionId!}',
+                  ...skipSessionRotationHeader,
                 },
                 body: jsonEncode({
                   'jsonrpc': '2.0',
@@ -1048,7 +1077,7 @@ class _TwoFactorAuthPageState extends State<TwoFactorAuthPage> {
 
       await AuthService().saveAuthenticatedSession(
         url: _serverUrl,
-        database: widget.database,
+        database: database,
         username: widget.username,
         password: widget.password,
         sessionId: _sessionId!,

@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -12,8 +11,6 @@ import 'package:mockito/mockito.dart';
 import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:provider/provider.dart';
 import 'package:mobo_pos/providers/theme_provider.dart';
-import 'package:mockito/mockito.dart' as mockito;
-import 'dart:convert';
 
 /// Mocks the font loading process to prevent google_fonts from failing tests
 class MockFontLoader {

@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:ui' as ui;
-import 'dart:typed_data';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -9,14 +8,15 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:loading_animation_widget/loading_animation_widget.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shimmer/shimmer.dart';
 
 import '../core/style.dart';
 import '../shared/widgets/snackbar.dart';
 import '../services/profile_service.dart';
 import '../services/reset_password_service.dart';
+import '../services/session_renewal.dart';
 
+/// The user's own details, which can be edited here.
 class ProfileFormPage extends StatefulWidget {
   final Future<void> Function()? refreshProfile;
 
@@ -30,7 +30,6 @@ class _ProfileFormPageState extends State<ProfileFormPage> {
   List<Profile> profiles = [];
   Uint8List? profileImageBytes;
   String? base64Image;
-  File? _pickedImageFile;
 
   final _nameController = TextEditingController();
   final _emailController = TextEditingController();
@@ -105,6 +104,8 @@ class _ProfileFormPageState extends State<ProfileFormPage> {
         }
       }
     } catch (e) {
+      // Signed out: the login screen says why.
+      if (e is SessionRejectedException) return;
       if (mounted) {
         CustomSnackbar.showError(context, 'Unable to load profile: $e');
       }
@@ -140,6 +141,8 @@ class _ProfileFormPageState extends State<ProfileFormPage> {
         await profileService.updateUserProfile({'image_1920': base64String});
       }
     } catch (e) {
+      // Signed out: the login screen says why.
+      if (e is SessionRejectedException) return;
       if (mounted) {
         CustomSnackbar.showError(context, 'Unable to update photo: $e');
       }
@@ -226,6 +229,8 @@ class _ProfileFormPageState extends State<ProfileFormPage> {
         );
       }
     } catch (e) {
+      // Signed out: the login screen says why.
+      if (e is SessionRejectedException) return;
       if (mounted) {
         CustomSnackbar.showError(context, 'Failed to save profile: $e');
       }

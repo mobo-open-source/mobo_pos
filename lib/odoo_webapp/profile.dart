@@ -16,6 +16,7 @@ import '../core/motion_provider.dart';
 import '../core/style.dart';
 import '../services/auth_service.dart';
 import '../services/network_service.dart';
+import '../services/session_renewal.dart';
 import '../services/storage_service.dart';
 import '../settings/settings_screen.dart';
 import '../Loginpage/switch_account_screen.dart';
@@ -26,7 +27,9 @@ import 'profile_edit.dart';
 import '../core/image_utils.dart';
 import '../services/session_store.dart';
 import '../services/password_store.dart';
+import '../core/network/odoo_http_client.dart';
 
+/// The account page: profile, settings, account switching and logout.
 class ProfilePage extends StatefulWidget {
   final Uint8List? profileImageBytes;
   final String? userName;
@@ -149,8 +152,13 @@ class _ProfilePageState extends State<ProfilePage> {
     await _loadOtherAccounts();
   }
 
-  /// Removes a saved account from every store it lives in.
+  /// Removes a saved account from every store it lives in, and ends its
+  /// session on the server.
   Future<void> _purgeAccount(Map<String, dynamic> user) async {
+    final sessionId = user['sessionId']?.toString();
+    if (sessionId != await SessionStore.read()) {
+      SessionRenewal.endServerSession(user['uri']?.toString() ?? '', sessionId);
+    }
     await storageService.removeAccount(user);
 
     final accountUsername =
@@ -245,7 +253,6 @@ class _ProfilePageState extends State<ProfilePage> {
         isSystem: prefs.getBool('isSystem') ?? false,
         serverVersion: prefs.getString('serverVersion') ?? '',
         companyId: int.tryParse(prefs.getString('companyId') ?? '1') ?? 1,
-        twoFactorRequired: prefs.getBool('twoFactorRequired') ?? false,
       );
     } catch (e) {
       return;
@@ -1142,27 +1149,33 @@ class _ProfilePageState extends State<ProfilePage> {
     try {
       OdooSession? session;
 
-      // Try to reuse the account's stored session first. This is critical
-      // for 2FA-enabled accounts, which can never succeed a plain
-      // password-only re-authentication — only a fresh TOTP handshake can.
+      // Use the account's stored session. This is critical for 2FA-enabled
+      // accounts, which can never succeed a plain password-only
+      // re-authentication — only a fresh TOTP handshake can. A session the
+      // server ended is not replaced by a password sign-in either: the
+      // account has to be signed in again.
       if (storedSessionId != null && storedSessionId.isNotEmpty) {
+        final probeSession = OdooSession(
+          id: storedSessionId,
+          userId: int.tryParse(user['userId'].toString()) ?? 0,
+          partnerId: int.tryParse(user['partnerId']?.toString() ?? '') ?? 0,
+          userLogin: userLogin,
+          userName:
+              (user['userName'] ?? user['username'] ?? userLogin) as String,
+          userLang: user['userLang'] as String? ?? 'en_US',
+          userTz: user['userTimezone'] as String? ?? 'UTC',
+          isSystem: user['isSystem'] as bool? ?? false,
+          dbName: dbName,
+          serverVersion: user['serverVersion'] as String? ?? '',
+          companyId: int.tryParse(user['companyId']?.toString() ?? '') ?? 1,
+          allowedCompanies: const [],
+        );
         try {
-          final probeSession = OdooSession(
-            id: storedSessionId,
-            userId: int.tryParse(user['userId'].toString()) ?? 0,
-            partnerId: int.tryParse(user['partnerId']?.toString() ?? '') ?? 0,
-            userLogin: userLogin,
-            userName:
-                (user['userName'] ?? user['username'] ?? userLogin) as String,
-            userLang: user['userLang'] as String? ?? 'en_US',
-            userTz: user['userTimezone'] as String? ?? 'UTC',
-            isSystem: user['isSystem'] as bool? ?? false,
-            dbName: dbName,
-            serverVersion: user['serverVersion'] as String? ?? '',
-            companyId: int.tryParse(user['companyId']?.toString() ?? '') ?? 1,
-            allowedCompanies: const [],
+          final probeClient = OdooClient(
+            url,
+            sessionId: probeSession,
+            httpClient: OdooHttpClient(JsonCookiesClient()),
           );
-          final probeClient = OdooClient(url, sessionId: probeSession);
           await probeClient.callKw({
             'model': 'res.users',
             'method': 'search_read',
@@ -1176,18 +1189,41 @@ class _ProfilePageState extends State<ProfilePage> {
               'limit': 1,
             },
           });
+          session = probeClient.sessionId ?? probeSession;
+        } catch (e) {
+          if (SessionRenewal.isNetworkError(e)) rethrow;
+          final live = await SessionRenewal.isSessionLive(
+            url,
+            storedSessionId,
+            probeSession.userId,
+            database: dbName,
+          );
+          if (!live) {
+            await _signInAgain();
+            return;
+          }
           session = probeSession;
-        } catch (_) {
-          session = null;
         }
       }
 
       if (session == null) {
-        // Stored session is stale or missing — fall back to password auth.
+        // No stored session — sign in with the saved password.
         try {
-          final client = OdooClient(url);
-          session = await client.authenticate(dbName, userLogin, password);
+          final client = OdooClient(url, httpClient: OdooHttpClient(JsonCookiesClient()));
+          session = await SessionRenewal.renew(
+            client,
+            database: dbName,
+            login: userLogin,
+            password: password,
+            account: RefusedAccount(
+              url: url,
+              database: dbName,
+              username: userLogin,
+              userId: int.tryParse(user['userId'].toString()),
+            ),
+          );
         } catch (e) {
+          if (e is SessionRejectedException) rethrow;
           final formatted = AuthService.formatLoginError(e);
           if (formatted == AuthService.genericSwitchAccountFailureMessage) {
             if (!mounted) return;
@@ -1248,6 +1284,8 @@ class _ProfilePageState extends State<ProfilePage> {
         );
       }
     } catch (e) {
+      // Signed out: the login screen says why.
+      if (e is SessionRejectedException) return;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -1260,6 +1298,20 @@ class _ProfilePageState extends State<ProfilePage> {
         );
       }
     }
+  }
+
+  /// The saved account's session was ended on the server (Odoo's "Log out"
+  /// of the device, a changed database): the switch fails and the account
+  /// is signed in again on the add-account screen. The current account
+  /// stays signed in.
+  Future<void> _signInAgain() async {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text(SessionRenewal.message)));
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const SwitchAccountScreen()));
   }
 
   /// Returns whether [dbName] is still listed on the server at [url], or

@@ -3,6 +3,7 @@ import 'package:flutter_rating_bar/flutter_rating_bar.dart';
 import '../services/review_service.dart';
 import '../core/style.dart';
 
+/// Asks how the user likes the app: good ratings go to the store, others to feedback.
 class CustomRatingDialog extends StatefulWidget {
   final Function(double, String) onGoodReview;
   final Function(double, String) onBadReview;

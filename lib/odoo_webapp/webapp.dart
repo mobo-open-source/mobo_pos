@@ -2,8 +2,6 @@ import '../services/database_expiry.dart';
 import 'pos_popup_screen.dart';
 import 'dart:collection';
 import 'dart:convert';
-import 'dart:isolate';
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -11,7 +9,6 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:isar_community/isar.dart';
 import 'package:loading_animation_widget/loading_animation_widget.dart';
 import 'package:mobo_pos/Isarmodel/user_profile.dart';
-import 'package:mobo_pos/odoo_webapp/backend.dart';
 import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:open_file/open_file.dart';
 import 'package:path_provider/path_provider.dart';
@@ -21,19 +18,23 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:shimmer/shimmer.dart';
 import '../Isarmodel/Isar.dart';
 import 'profile.dart';
 import '../Loginpage/server_setup_screen.dart';
-import '../Loginpage/two_factor_authentication.dart';
 import '../core/two_factor_auth.dart';
 import '../services/review_service.dart';
+import '../services/session_renewal.dart';
 import '../core/image_utils.dart';
 import '../core/utils/odoo_url.dart';
+import '../core/utils/session_expired_watch.dart';
 import '../services/session_store.dart';
 import '../services/password_store.dart';
 import '../services/storage_service.dart';
+import '../shared/widgets/dialogs/app_update_alert.dart';
+import '../core/network/odoo_http_client.dart';
+import '../core/network/device_user_agent.dart';
 
+/// Odoo's own POS screen, shown in a web view.
 class WebViewApp extends StatefulWidget {
   const WebViewApp({Key? key}) : super(key: key);
 
@@ -143,7 +144,6 @@ class _WebViewAppState extends State<WebViewApp> {
   String? profilePictureBase64;
   Uint8List? profilePictureBytes;
   InAppWebViewController? webViewController;
-  final ReceivePort _port = ReceivePort();
   bool isInitialLoad = true;
   bool _retriedFirstLoad = false;
   bool isLoading = true;
@@ -152,6 +152,8 @@ class _WebViewAppState extends State<WebViewApp> {
   double loadingProgress = 0.0;
   String? dbName;
   bool _isLoadingProfilePicture = false;
+  bool _renewingSession = false;
+  DateTime? _lastRenewal;
   // Safety net for the loading overlay: onLoadStart/onLoadStop are expected
   // to pair up, but a WebView navigation event that starts a load without a
   // matching "finished" callback (e.g. a client-side redirect the WebView
@@ -181,17 +183,12 @@ class _WebViewAppState extends State<WebViewApp> {
       var partnerId = prefs.getString("partnerId");
       var dbName = prefs.getString("dbName");
       var username = prefs.getString("username");
-      var userLogin = prefs.getString("userLogin");
-      var password = (await PasswordStore.read());
-
-      var authLogin = userLogin ?? username;
 
       if (serverUrl == null ||
           sessionId == null ||
           partnerId == null ||
           dbName == null ||
-          username == null ||
-          password == null) {
+          username == null) {
         return;
       }
 
@@ -210,21 +207,19 @@ class _WebViewAppState extends State<WebViewApp> {
         allowedCompanies: [],
       );
 
-      var client = OdooClient(serverUrl);
-
-      // CRITICAL: Re-authenticate the client
-      if (authLogin == null) return;
-      await client.authenticate(dbName, authLogin, password);
-
-      final response = await client.callKw({
-        'model': 'res.partner',
-        'method': 'read',
-        'args': [
-          [int.parse(partnerId)],
-          ['image_1920'],
-        ],
-        'kwargs': {},
-      });
+      final response = await SessionRenewal.withSession(
+        serverUrl,
+        session,
+        (client) => client.callKw({
+          'model': 'res.partner',
+          'method': 'read',
+          'args': [
+            [int.parse(partnerId)],
+            ['image_1920'],
+          ],
+          'kwargs': {},
+        }),
+      );
 
       if (response.isNotEmpty) {
         final imageData = ImageUtils.base64Of(response[0]['image_1920']);
@@ -238,8 +233,6 @@ class _WebViewAppState extends State<WebViewApp> {
           } else {}
         }
       }
-
-      client.close();
     } catch (e) {
       if (mounted) {}
     }
@@ -292,7 +285,11 @@ class _WebViewAppState extends State<WebViewApp> {
       // this widget's state and doesn't carry over to the next one. The
       // webview is already using this exact session, so there's no need to
       // authenticate again at all.
-      final client = OdooClient(serverUrl, sessionId: session);
+      final client = OdooClient(
+        serverUrl,
+        sessionId: session,
+        httpClient: OdooHttpClient(JsonCookiesClient()),
+      );
       try {
         final response = await client.callKw({
           'model': 'res.users',
@@ -471,6 +468,8 @@ class _WebViewAppState extends State<WebViewApp> {
         headers: {
           'Cookie': 'session_id=$sessionID',
           'Content-Type': 'application/json',
+          'User-Agent': DeviceUserAgent.value,
+          ...skipSessionRotationHeader,
         },
       );
 
@@ -520,6 +519,14 @@ class _WebViewAppState extends State<WebViewApp> {
       }
 
       cookieManager = CookieManager.instance();
+      // The web view's own id is newer when Odoo rotated it there after it was
+      // last stored: the old one must not replace it.
+      final prefs = await SharedPreferences.getInstance();
+      sessionID = await SessionRenewal.followWebViewSession(
+        serverUrl,
+        sessionID,
+        int.tryParse(prefs.getString('userId') ?? '') ?? 0,
+      );
       final expiresDate =
           DateTime.now().add(Duration(days: 3)).millisecondsSinceEpoch;
 
@@ -608,12 +615,24 @@ class _WebViewAppState extends State<WebViewApp> {
       await cookieManager.deleteAllCookies();
       await InAppWebViewController.clearAllCache();
 
-      final client = OdooClient(account['serverAddress']!);
-      final response = await client.authenticate(
-        account['database']!,
-        account['username']!,
-        account['password']!,
+      final client = OdooClient(
+        account['serverAddress']!,
+        httpClient: OdooHttpClient(JsonCookiesClient()),
       );
+      final target = RefusedAccount(
+        url: account['serverAddress']!,
+        database: account['database']!,
+        username: account['username']!,
+      );
+      final response =
+          await SessionRenewal.savedSession(target) ??
+          await SessionRenewal.renew(
+            client,
+            database: account['database']!,
+            login: account['username']!,
+            password: account['password']!,
+            account: target,
+          );
       if (await DatabaseExpiry.isExpired(
         serverUrl: account['serverAddress']!,
         sessionId: response.id,
@@ -662,6 +681,8 @@ class _WebViewAppState extends State<WebViewApp> {
         );
       }
     } catch (e) {
+      // Signed out: the login screen says why.
+      if (e is SessionRejectedException) return;
       if (mounted) {
         Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(
@@ -703,47 +724,86 @@ class _WebViewAppState extends State<WebViewApp> {
     return accountDetails;
   }
 
-  /// Called when the webview detects the current account's session has
-  /// died. For a 2FA-enabled account this doesn't mean the account itself is
-  /// gone — a password-only reauth can never work for it, but a fresh TOTP
-  /// challenge will — so instead of [handleLogout]'s full destructive logout
-  /// (removing the account, deleting its local profile, bouncing to server
-  /// setup), silently hand off to [TwoFactorAuthPage] with the saved
-  /// credentials already in hand, matching mobo FullSuite's
-  /// `_attemptSilentRelogin` recovery. Falls back to the full logout when
-  /// that's not applicable (not a 2FA account, missing credentials, a 2FA
-  /// flow is already running for this server, or the handoff is looping).
-  Future<void> _handleDeadSession({
-    required bool twoFactorRequired,
-    required String serverUrl,
-    required String? dbName,
-    required String? username,
-    required String? password,
-  }) async {
-    if (twoFactorRequired &&
-        TwoFactorAuth.activeServer != serverUrl &&
-        dbName != null &&
-        username != null &&
-        password != null &&
-        TwoFactorAuth.registerReloginHandoff()) {
+  /// The web view's session is gone: Odoo sent it to its login page or
+  /// database selector (e.g. after the server's database changed), or the
+  /// POS root no longer has a user.
+  ///
+  /// Asks the server whether the session is still alive: a live one (the
+  /// web view only lost its cookie, or holds an id Odoo rotated away) is
+  /// put back and the POS reloaded. When the server has ended it,
+  /// [SessionRenewal] signs the account out to the login screen; the saved
+  /// password is never used to sign in again. A server that can't be
+  /// reached keeps the session. A live session that is lost again within a
+  /// minute goes back to the shop list.
+  Future<void> _handleDeadSession() async {
+    // A two-factor sign-in for this server is completed in its own page.
+    if (_renewingSession || TwoFactorAuth.activeServer == serverUrl) return;
+    _renewingSession = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final sessionId = await SessionStore.read() ?? '';
+      final last = _lastRenewal;
+      // Putting the session back did not help a moment ago.
+      final looping =
+          last != null &&
+          DateTime.now().difference(last) < const Duration(minutes: 1);
+      if (sessionId.isEmpty) {
+        await SessionRenewal.signOut();
+        return;
+      }
+      final live = await SessionRenewal.confirmSession(
+        url: serverUrl,
+        sessionId: sessionId,
+        userId: int.tryParse(prefs.getString('userId') ?? '') ?? 0,
+      );
+      _lastRenewal = DateTime.now();
+      sessionID = live;
+      if (looping) {
+        // The account is still signed in, only this page keeps losing it.
+        await _leavePosForBackend();
+        return;
+      }
+      isInitialLoad = true;
+      await setCookieHeader();
+    } on SessionRejectedException {
+      // Signed out: the login screen says why.
+    } catch (_) {
       if (mounted) {
-        await Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(
-            builder:
-                (_) => TwoFactorAuthPage(
-                  serverUrl: serverUrl,
-                  database: dbName,
-                  username: username,
-                  password: password,
-                  onSuccessRouteName: '/backend',
-                ),
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Unable to reach the server. Please check your connection.',
+            ),
           ),
-          (route) => false,
         );
       }
-      return;
+    } finally {
+      _renewingSession = false;
     }
-    await handleLogout();
+  }
+
+  /// Checks the session after Odoo answered a POS call with "404 Not Found",
+  /// as it does once a changed `db_name` has moved the server to another
+  /// database.
+  ///
+  /// When the server has ended the session, [SessionRenewal] signs the
+  /// account out to the login screen. A live session (a real missing page)
+  /// or a server that can't be reached is left to Odoo's own dialog.
+  Future<void> _checkSessionAfterNotFound() async {
+    if (_renewingSession || TwoFactorAuth.activeServer == serverUrl) return;
+    final sessionId = await SessionStore.read() ?? '';
+    if (sessionId.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    try {
+      sessionID = await SessionRenewal.confirmSession(
+        url: serverUrl,
+        sessionId: sessionId,
+        userId: int.tryParse(prefs.getString('userId') ?? '') ?? 0,
+      );
+    } catch (_) {
+      // Signed out (the login screen says why), or the server can't be
+      // reached.
+    }
   }
 
   Future<void> handleLogout() async {
@@ -932,8 +992,14 @@ class _WebViewAppState extends State<WebViewApp> {
     } catch (e) {}
   }
 
+  /// The page under the update dialog, which shows once the store has a
+  /// newer version.
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      AppUpdateAlert(child: _buildPage(context));
+
+  /// The page itself.
+  Widget _buildPage(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return WillPopScope(
       onWillPop: () async {
@@ -1044,6 +1110,10 @@ class _WebViewAppState extends State<WebViewApp> {
                     source: _colorSchemeCookieHookJs,
                     injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
                   ),
+                  UserScript(
+                    source: sessionExpiredWatchScript,
+                    injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+                  ),
                 ]),
                 // Fallback for a real (non-blob) download URL, in case
                 // anything else in the POS ever triggers one directly -
@@ -1068,6 +1138,13 @@ class _WebViewAppState extends State<WebViewApp> {
                 // native backend (Shop list) screen instead.
                 shouldOverrideUrlLoading: (controller, action) async {
                   final target = action.request.url?.toString() ?? '';
+                  // Odoo sends a session it dropped (e.g. its database
+                  // changed) to the database selector.
+                  if (action.isForMainFrame &&
+                      isOdooDatabaseSelectorUrl(target)) {
+                    unawaited(_handleDeadSession());
+                    return NavigationActionPolicy.CANCEL;
+                  }
                   if (action.isForMainFrame && isOdooBackendUrl(target)) {
                     _leavePosForBackend();
                     return NavigationActionPolicy.CANCEL;
@@ -1169,6 +1246,19 @@ class _WebViewAppState extends State<WebViewApp> {
                   webViewController = controller;
                   setCookieHeader();
                   controller.addJavaScriptHandler(
+                    handlerName: sessionExpiredHandlerName,
+                    callback: (args) {
+                      if (_isLoggingOut) return null;
+                      if (args.isNotEmpty &&
+                          args.first == odooNotFoundError) {
+                        unawaited(_checkSessionAfterNotFound());
+                      } else {
+                        unawaited(_handleDeadSession());
+                      }
+                      return null;
+                    },
+                  );
+                  controller.addJavaScriptHandler(
                     handlerName: 'moboColorScheme',
                     callback: (args) async {
                       if (args.isEmpty || posUrl.isEmpty) return;
@@ -1196,30 +1286,20 @@ class _WebViewAppState extends State<WebViewApp> {
                   final urlStr = url.toString();
                   final prefs = await SharedPreferences.getInstance();
 
-                  // A redirect to the login page means the session died
-                  // server-side (expired, invalidated, server restarted...),
-                  // not that the user navigated away from the POS. Handle it
-                  // here - via _handleDeadSession's silent 2FA relogin, or a
-                  // full logout - BEFORE the generic "left the POS" check
+                  // A redirect to the login page or the database selector
+                  // means the session died server-side (expired, its
+                  // database changed, server restarted...), not that the
+                  // user navigated away from the POS. Handle it here - via
+                  // _handleDeadSession's renewal, or a sign-out when the
+                  // server refuses - BEFORE the generic "left the POS" check
                   // below, which would otherwise always win for a
                   // '/web/login' URL (it never starts with the POS path) and
                   // just clear pos_id + bounce to the Shop list without ever
                   // recovering the session, leaving a stale/broken session
                   // the next attempt would hit again.
-                  if (isOdooLoginUrl(urlStr)) {
-                    final username = prefs.getString("username");
-                    final storedUserLogin = prefs.getString("userLogin");
-                    final password = (await PasswordStore.read());
-                    final authLogin = storedUserLogin ?? username;
-                    final twoFactorRequired =
-                        prefs.getBool('twoFactorRequired') ?? false;
-                    await _handleDeadSession(
-                      twoFactorRequired: twoFactorRequired,
-                      serverUrl: serverUrl,
-                      dbName: prefs.getString("dbName"),
-                      username: authLogin,
-                      password: password,
-                    );
+                  if (isOdooLoginUrl(urlStr) ||
+                      isOdooDatabaseSelectorUrl(urlStr)) {
+                    await _handleDeadSession();
                     return;
                   }
 
@@ -1268,6 +1348,13 @@ class _WebViewAppState extends State<WebViewApp> {
                   final serverVersion = prefs.getString("serverVersion");
                   final companyId = prefs.getString("companyId");
 
+                  // Odoo rotates the session id in the web view; keep it.
+                  sessionID = await SessionRenewal.followWebViewSession(
+                    serverUrl,
+                    sessionID,
+                    int.tryParse(userId ?? '') ?? 0,
+                  );
+
                   final session = OdooSession(
                     id: sessionID,
                     userId: int.parse(userId ?? '0'),
@@ -1283,49 +1370,19 @@ class _WebViewAppState extends State<WebViewApp> {
                     allowedCompanies: [],
                   );
 
-                  var client = OdooClient(serverUrl);
-
-                  // Read once up front so both the reauth branch below and
-                  // the dead-session recovery path can use them.
-                  final username = prefs.getString("username");
-                  final storedUserLogin = prefs.getString("userLogin");
-                  final password = (await PasswordStore.read());
-                  final authLogin = storedUserLogin ?? username;
-
+                  // The web view's own session, never a password sign-in: that
+                  // would start a new server session on every page load.
+                  final client = OdooClient(
+                    serverUrl,
+                    sessionId: session,
+                    httpClient: OdooHttpClient(JsonCookiesClient()),
+                  );
                   try {
-                    // A password-only authenticate() call can never succeed
-                    // for an account that requires 2FA, and Odoo counts
-                    // every rejected attempt toward its TOTP brute-force
-                    // lockout. This handler fires on every navigation inside
-                    // the POS webview, so retrying it unconditionally here
-                    // would repeatedly hammer that lockout for 2FA accounts.
-                    // Reuse the existing session instead of re-authenticating
-                    // when we know 2FA is required (matches mobo FullSuite's
-                    // _attemptSilentRelogin guard).
-                    final twoFactorRequired =
-                        prefs.getBool('twoFactorRequired') ?? false;
-                    if (twoFactorRequired) {
-                      client = OdooClient(serverUrl, sessionId: session);
-                    } else if (authLogin != null &&
-                        password != null &&
-                        dbName != null) {
-                      // CRITICAL: Re-authenticate the client for login check
-                      await client.authenticate(dbName, authLogin, password);
-                    }
-
                     bool isLoggedIn = await isUserLoggedIn(client);
 
                     if (url.toString() == '$serverUrl/' ||
                         url.toString() == '$serverUrl') {
-                      if (!isLoggedIn) {
-                        await _handleDeadSession(
-                          twoFactorRequired: twoFactorRequired,
-                          serverUrl: serverUrl,
-                          dbName: dbName,
-                          username: authLogin,
-                          password: password,
-                        );
-                      }
+                      if (!isLoggedIn) await _handleDeadSession();
                     }
                   } catch (e) {
                   } finally {

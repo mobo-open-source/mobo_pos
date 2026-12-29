@@ -17,6 +17,7 @@ enum PosAccessStatus {
   configMissing,
 }
 
+/// Whether the user may use the POS, and why not.
 class PosAccessCheckResult {
   final PosAccessStatus status;
   final List<Map<String, dynamic>> configs;
@@ -36,21 +37,32 @@ class PosAccessService {
     List<int>? allowedCompanyIds,
     bool showArchived = false,
   }) async {
-    final modulesResponse = await client.callKw({
-      'model': 'ir.module.module',
-      'method': 'search_read',
-      'args': [
-        [
-          ['name', '=', 'point_of_sale'],
-          ['state', '=', 'installed'],
+    try {
+      final modulesResponse = await client.callKw({
+        'model': 'ir.module.module',
+        'method': 'search_read',
+        'args': [
+          [
+            ['name', '=', 'point_of_sale'],
+            // An installed module says "to upgrade" while it waits for one.
+            [
+              'state',
+              'in',
+              ['installed', 'to upgrade'],
+            ],
+          ],
+          ['name', 'state'],
         ],
-        ['name', 'state'],
-      ],
-      'kwargs': {},
-    });
+        'kwargs': {},
+      });
 
-    if (modulesResponse.isEmpty) {
-      return const PosAccessCheckResult(PosAccessStatus.moduleNotInstalled);
+      if (modulesResponse.isEmpty) {
+        return const PosAccessCheckResult(PosAccessStatus.moduleNotInstalled);
+      }
+    } on OdooException catch (e) {
+      // Only administrators may read the module list. Whether this account
+      // can use the POS shows below.
+      if (!_isAccessError(e)) rethrow;
     }
 
     try {
@@ -111,11 +123,25 @@ class PosAccessService {
         List<Map<String, dynamic>>.from(configsResponse),
       );
     } catch (e) {
-      if (e.toString().contains('AccessError') ||
-          e.toString().contains('not allowed to access')) {
+      if (_isAccessError(e)) {
         return const PosAccessCheckResult(PosAccessStatus.accessDenied);
+      }
+      if (_isMissingModel(e)) {
+        return const PosAccessCheckResult(PosAccessStatus.moduleNotInstalled);
       }
       rethrow;
     }
+  }
+
+  static bool _isAccessError(Object error) =>
+      error.toString().contains('AccessError') ||
+      error.toString().contains('not allowed to access');
+
+  /// Whether Odoo has no `pos.config`: a `KeyError` naming it, or from Odoo 18
+  /// on a 404 that says the model doesn't exist.
+  static bool _isMissingModel(Object error) {
+    final text = error.toString();
+    return text.contains("KeyError: 'pos.config'") ||
+        (text.contains('pos.config') && text.contains('does not exist'));
   }
 }
