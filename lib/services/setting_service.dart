@@ -14,12 +14,10 @@ class SettingService {
   int? companyId;
   String url = '';
 
-  /// Initializes the Odoo client for the current account, reusing its
-  /// stored session first and only falling back to password auth when
-  /// that's stale (see [AuthService.getAuthenticatedClient] — a plain
-  /// password retry can never succeed for a 2FA-enabled account and
-  /// crashes rather than fails cleanly, so it must not be attempted
-  /// unconditionally here).
+  /// Initializes the Odoo client for the current account on its stored
+  /// session (see [AuthService.getAuthenticatedClient]: a session the server
+  /// has ended signs the account out, it is never replaced by a password
+  /// sign-in).
   Future<void> initializeClient() async {
     final prefs = await SharedPreferences.getInstance();
     url = prefs.getString('uri') ?? '';
@@ -53,7 +51,6 @@ class SettingService {
       isSystem: prefs.getBool('isSystem') ?? false,
       serverVersion: prefs.getString('serverVersion') ?? '',
       companyId: int.tryParse(companyIdStr) ?? 1,
-      twoFactorRequired: prefs.getBool('twoFactorRequired') ?? false,
     );
   }
 

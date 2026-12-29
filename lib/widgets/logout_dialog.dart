@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:loading_animation_widget/loading_animation_widget.dart';
-import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../Loginpage/server_setup_screen.dart';
@@ -9,10 +8,13 @@ import '../core/motion_provider.dart';
 import '../core/style.dart';
 import '../providers/theme_provider.dart';
 import '../shared/widgets/snackbar.dart';
+import '../services/odoo_server_database.dart';
 import '../services/storage_service.dart';
 import '../services/session_store.dart';
 import '../services/password_store.dart';
+import '../services/session_renewal.dart';
 
+/// Asks for confirmation, then signs the user out.
 class LogoutDialog extends StatefulWidget {
   final StorageService storageService;
 
@@ -222,47 +224,14 @@ class _LogoutDialogState extends State<LogoutDialog> {
 
     final prefs = await SharedPreferences.getInstance();
 
-    final serverUrl = prefs.getString('uri');
-    final sessionId = (await SessionStore.read());
-    final dbName = prefs.getString('dbName');
-
-    // Best-effort: end the session server-side and clear the WebView's
-    // cookies before wiping local state. Failures here shouldn't block
-    // logging out locally.
-    if (serverUrl != null &&
-        serverUrl.isNotEmpty &&
-        sessionId != null &&
-        sessionId.isNotEmpty &&
-        dbName != null) {
-      OdooClient? client;
-      try {
-        client = OdooClient(
-          serverUrl,
-          sessionId: OdooSession(
-            id: sessionId,
-            userId: int.tryParse(prefs.getString('userId') ?? '0') ?? 0,
-            partnerId: int.tryParse(prefs.getString('partnerId') ?? '0') ?? 0,
-            userLogin: prefs.getString('userLogin') ?? '',
-            userName: prefs.getString('userName') ?? '',
-            userLang: prefs.getString('userLang') ?? 'en_US',
-            userTz: prefs.getString('userTz') ?? 'UTC',
-            isSystem: prefs.getBool('isSystem') ?? false,
-            dbName: dbName,
-            serverVersion: prefs.getString('serverVersion') ?? '',
-            companyId: int.tryParse(prefs.getString('companyId') ?? '1') ?? 1,
-            allowedCompanies: const [],
-          ),
-        );
-        await client.callRPC('/web/session/logout', 'call', {});
-      } catch (_) {
-      } finally {
-        client?.close();
-      }
-
-      try {
-        await CookieManager.instance().deleteAllCookies();
-      } catch (_) {}
-    }
+    // End, on the server, the sessions this logout forgets: the signed-in
+    // one under its live id, and the saved accounts'. Only reading the ids
+    // is awaited, before the cookies and stores are cleared; the requests
+    // are not, so a slow or unreachable server never blocks the logout.
+    await SessionRenewal.endSessionsOnLogout();
+    try {
+      await CookieManager.instance().deleteAllCookies();
+    } catch (_) {}
 
     // Preserve device-level preferences that shouldn't reset on logout —
     // the user's saved server suggestions, the one-time onboarding flag,
@@ -272,7 +241,7 @@ class _LogoutDialogState extends State<LogoutDialog> {
     final isGetStarted = prefs.getBool('hasSeenGetStarted') ?? false;
     final biometricEnabled = prefs.getBool('biometric_enabled') ?? false;
 
-    await prefs.clear();
+    await OdooServerDatabase.clearPreferencesKeepingDatabases(prefs);
     // Secrets live in the keystore, so prefs.clear() does not reach them.
     await SessionStore.clearAll();
     await PasswordStore.clearAll();

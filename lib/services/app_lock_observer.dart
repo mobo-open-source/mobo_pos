@@ -1,12 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/navigation/global_keys.dart';
 import '../screens/biometric_auth_screen.dart';
 import 'biometric_service.dart';
+import 'session_renewal.dart';
 import 'session_store.dart';
 
 /// Re-locks the app behind biometric authentication when it comes back to
-/// the foreground after having been in the background for a while.
+/// the foreground after having been in the background for a while, and
+/// checks then that the server has not ended the session meanwhile.
 class AppLockObserver with WidgetsBindingObserver {
   AppLockObserver._();
   static final AppLockObserver instance = AppLockObserver._();
@@ -35,6 +39,7 @@ class AppLockObserver with WidgetsBindingObserver {
       case AppLifecycleState.resumed:
         final pausedAt = _pausedAt;
         _pausedAt = null;
+        if (pausedAt != null) unawaited(SessionRenewal.verifySession());
         if (pausedAt != null &&
             DateTime.now().difference(pausedAt) >= lockAfter) {
           _lockIfNeeded();

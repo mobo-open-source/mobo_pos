@@ -89,7 +89,6 @@ class CompanyProvider extends ChangeNotifier {
       isSystem: prefs.getBool('isSystem') ?? false,
       serverVersion: prefs.getString('serverVersion') ?? '',
       companyId: int.tryParse(prefs.getString('companyId') ?? '1') ?? 1,
-      twoFactorRequired: prefs.getBool('twoFactorRequired') ?? false,
     );
   }
 

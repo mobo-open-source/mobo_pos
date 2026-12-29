@@ -8,7 +8,6 @@ import 'package:isar_community/isar.dart' hide FilterGroup;
 import 'package:loading_animation_widget/loading_animation_widget.dart';
 import 'package:mobo_pos/Isarmodel/user_profile.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:mobo_pos/odoo_webapp/webapp.dart';
 import 'package:mobo_pos/ui/dialogs/app_dialogs.dart';
 import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -20,6 +19,7 @@ import '../Loginpage/user_login_screen.dart';
 import '../services/auth_service.dart';
 import '../services/pos_access_service.dart';
 import '../services/review_service.dart';
+import '../services/session_renewal.dart';
 import '../services/storage_service.dart';
 import 'profile.dart';
 import '../core/image_utils.dart';
@@ -31,7 +31,10 @@ import '../core/style.dart';
 import '../providers/theme_provider.dart';
 import '../services/session_store.dart';
 import '../services/password_store.dart';
+import '../shared/widgets/dialogs/app_update_alert.dart';
+import '../core/network/odoo_http_client.dart';
 
+/// Lists the points of sale the user can open.
 class BackendPage extends StatefulWidget {
   @override
   _BackendPageState createState() => _BackendPageState();
@@ -42,7 +45,6 @@ class _BackendPageState extends State<BackendPage> {
   int? selectedPosId;
   bool isLoading = true;
   bool hasError = false;
-  bool _requiresReLogin = false;
   String errorMessage = '';
   InAppWebViewController? webViewController;
   bool _isLoggingOut = false;
@@ -146,7 +148,6 @@ class _BackendPageState extends State<BackendPage> {
           isSystem: prefs.getBool("isSystem") ?? false,
           serverVersion: prefs.getString("serverVersion") ?? "",
           companyId: int.tryParse(prefs.getString("companyId") ?? "1") ?? 1,
-          twoFactorRequired: prefs.getBool("twoFactorRequired") ?? false,
         );
 
         final allowedCompanyIds =
@@ -184,6 +185,9 @@ class _BackendPageState extends State<BackendPage> {
             return;
         }
       } catch (e) {
+        // Signed out: the login screen says why.
+        if (e is SessionRejectedException) return;
+
         // Check if it's a transient network error
         bool isTransientError =
             e.toString().contains('Connection reset by peer') ||
@@ -201,12 +205,8 @@ class _BackendPageState extends State<BackendPage> {
         // Non-transient error or max retries reached
         String detailedError =
             'Error checking POS installation: ${e.toString()}';
-        bool requiresReLogin = false;
 
-        if (e is TwoFactorSessionExpiredException) {
-          detailedError = e.toString();
-          requiresReLogin = true;
-        } else if (e.toString().toLowerCase().contains('runbot')) {
+        if (e.toString().toLowerCase().contains('runbot')) {
           // A Runbot test server blocking this database from the caller's
           // network location — an external access restriction, not
           // something retrying or re-logging in can fix. This account was
@@ -245,7 +245,6 @@ class _BackendPageState extends State<BackendPage> {
             isLoading = false;
             hasError = true;
             errorMessage = detailedError;
-            _requiresReLogin = requiresReLogin;
           });
         }
 
@@ -310,7 +309,6 @@ class _BackendPageState extends State<BackendPage> {
         isSystem: prefs.getBool("isSystem") ?? false,
         serverVersion: prefs.getString("serverVersion") ?? "",
         companyId: int.tryParse(prefs.getString("companyId") ?? "1") ?? 1,
-        twoFactorRequired: prefs.getBool("twoFactorRequired") ?? false,
       );
 
       // Fetch user profile image from Odoo
@@ -403,7 +401,6 @@ class _BackendPageState extends State<BackendPage> {
         isSystem: prefs.getBool("isSystem") ?? false,
         serverVersion: prefs.getString("serverVersion") ?? "",
         companyId: int.tryParse(prefs.getString("companyId") ?? "1") ?? 1,
-        twoFactorRequired: prefs.getBool("twoFactorRequired") ?? false,
       );
 
       // Create new POS session
@@ -422,14 +419,13 @@ class _BackendPageState extends State<BackendPage> {
         // Track significant event: New POS Session Opened
         ReviewService().trackSignificantEvent();
 
-        // Verify the POS ID was saved
-        final savedPosId = prefs.getInt("pos_id");
-
         if (mounted) {
           Navigator.pushReplacementNamed(context, '/webapp');
         }
       } else {}
     } catch (e) {
+      // Signed out: the login screen says why.
+      if (e is SessionRejectedException) return;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Error opening POS session: $e')),
@@ -457,9 +453,6 @@ class _BackendPageState extends State<BackendPage> {
         if (isSessionOpen || isClosingControl) {
           final prefs = await SharedPreferences.getInstance();
           await prefs.setInt("pos_id", config['id']);
-
-          // Verify the POS ID was saved
-          final savedPosId = prefs.getInt("pos_id");
 
           // Track significant event: POS Session Continued
           ReviewService().trackSignificantEvent();
@@ -596,9 +589,6 @@ class _BackendPageState extends State<BackendPage> {
                     if (isSessionOpen || isClosingControl) {
                       final prefs = await SharedPreferences.getInstance();
                       await prefs.setInt("pos_id", config['id']);
-
-                      // Verify the POS ID was saved
-                      final savedPosId = prefs.getInt("pos_id");
 
                       if (mounted) {
                         Navigator.pushReplacementNamed(context, '/webapp');
@@ -771,8 +761,14 @@ class _BackendPageState extends State<BackendPage> {
     );
   }
 
+  /// The page under the update dialog, which shows once the store has a
+  /// newer version.
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      AppUpdateAlert(child: _buildPage(context));
+
+  /// The page itself.
+  Widget _buildPage(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final backgroundColor =
         isDark ? const Color(0xFF181A20) : Colors.grey[50]!;
@@ -994,9 +990,8 @@ class _BackendPageState extends State<BackendPage> {
               Text(errorMessage, textAlign: TextAlign.center),
               const SizedBox(height: 16),
               ElevatedButton(
-                onPressed:
-                    _requiresReLogin ? _handleLogout : _checkPosInstallation,
-                child: Text(_requiresReLogin ? 'Log In Again' : 'Retry'),
+                onPressed: _checkPosInstallation,
+                child: const Text('Retry'),
               ),
             ],
           ),
@@ -1148,6 +1143,8 @@ class _BackendPageState extends State<BackendPage> {
       savedAccountKey: '$userId|$serverUrl|$database',
     );
 
+    // The account is forgotten, so its session is ended on the server too.
+    await SessionRenewal.endActiveSession();
     await clearCookies();
     await clearSharedPref();
 
@@ -1225,7 +1222,7 @@ class _BackendPageState extends State<BackendPage> {
                 (context) => UserLoginScreen(
                   serverUrl: serverUrl,
                   database: database,
-                  client: OdooClient(serverUrl),
+                  client: OdooClient(serverUrl, httpClient: OdooHttpClient(JsonCookiesClient())),
                 ),
           ),
           (Route<dynamic> route) => false,
@@ -1287,12 +1284,24 @@ class _BackendPageState extends State<BackendPage> {
       await cookieManager.deleteAllCookies();
       await InAppWebViewController.clearAllCache();
 
-      final client = OdooClient(account['serverAddress']!);
-      final response = await client.authenticate(
-        account['database']!,
-        account['username']!,
-        account['password']!,
+      final client = OdooClient(
+        account['serverAddress']!,
+        httpClient: OdooHttpClient(JsonCookiesClient()),
       );
+      final target = RefusedAccount(
+        url: account['serverAddress']!,
+        database: account['database']!,
+        username: account['username']!,
+      );
+      final response =
+          await SessionRenewal.savedSession(target) ??
+          await SessionRenewal.renew(
+            client,
+            database: account['database']!,
+            login: account['username']!,
+            password: account['password']!,
+            account: target,
+          );
       if (await DatabaseExpiry.isExpired(
         serverUrl: account['serverAddress']!,
         sessionId: response.id,
@@ -1341,6 +1350,8 @@ class _BackendPageState extends State<BackendPage> {
         );
       }
     } catch (e) {
+      // Signed out: the login screen says why.
+      if (e is SessionRejectedException) return;
       if (mounted) {
         Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(

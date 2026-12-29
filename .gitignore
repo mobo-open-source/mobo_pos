@@ -43,3 +43,31 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Signing keys and certificates
+key.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.mobileprovision
+
+# Local configuration and API keys
+.env
+.env.*
+google-services.json
+GoogleService-Info.plist
+
+# Archives, builds, dumps and reports
+*.zip
+*.apk
+*.aab
+*.hprof
+.kotlin/
+/android/build/
+coverage/
+
+# Editor and assistant files
+*.code-workspace
+.claude/
+CLAUDE.md

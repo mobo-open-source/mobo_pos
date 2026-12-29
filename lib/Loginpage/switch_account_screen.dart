@@ -14,10 +14,12 @@ import '../services/auth_service.dart';
 import '../services/pos_access_service.dart';
 import '../services/storage_service.dart';
 import '../services/network_service.dart';
+import '../services/odoo_server_database.dart';
 import '../core/style.dart';
 import '../ui/dialogs/app_dialogs.dart';
 import '../services/password_store.dart';
 import '../core/utils/server_url_policy.dart';
+import '../core/network/odoo_http_client.dart';
 
 /// Screen for adding a new account or switching between existing server configurations.
 class SwitchAccountScreen extends StatefulWidget {
@@ -51,6 +53,29 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
   bool showError = false;
   List<String> _urlHistory = [];
   Map<String, Map<String, String>> _urlHistoryDetails = {};
+
+  /// Bumped by every lookup and every edit, so an answer for an address
+  /// that has since changed is dropped.
+  int _lookup = 0;
+
+  /// The address the lookup state belongs to. The field also reports moves of
+  /// the cursor, which must not drop a server that was found.
+  String _address = '';
+
+  /// The database saved with a tapped address suggestion, picked once the
+  /// server lists it.
+  String? _historyDatabase;
+
+  /// Whether the typed address is still being looked up, or about to be.
+  bool get _lookingUp =>
+      _isFetchingDatabases || (_debounce?.isActive ?? false);
+
+  /// The server hides its list (or has none) and the database is the one
+  /// it picks itself, learnt at sign-in.
+  bool _serverPicksDatabase = false;
+
+  /// The server hides its list and there is no database to settle on.
+  bool _databaseManagerDisabled = false;
 
   @override
   void initState() {
@@ -155,6 +180,14 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
 
   void _onUrlChanged() {
     final pendingProtocol = _pendingProtocol;
+    final address = _urlController.text.trim();
+    if (address == _address &&
+        (pendingProtocol == null || pendingProtocol == selectedProtocol)) {
+      _pendingProtocol = null;
+      return;
+    }
+    _address = address;
+    _historyDatabase = null;
     if (pendingProtocol != null) {
       _pendingProtocol = null;
       if (selectedProtocol != pendingProtocol) {
@@ -178,11 +211,18 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
       _errorMessage = null;
       _workingProtocol = null;
       showError = false;
+      _lookup++;
+      _isFetchingDatabases = false;
+      _serverPicksDatabase = false;
+      _databaseManagerDisabled = false;
     });
 
     _debounce = Timer(const Duration(milliseconds: 500), () {
       if (_urlController.text.isNotEmpty) {
         _fetchDatabaseList();
+      } else {
+        // Next was off while the lookup was due.
+        setState(() {});
       }
     });
   }
@@ -194,7 +234,11 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
     if (entry == null) return;
     setState(() {
       if ((entry['db'] ?? '').isNotEmpty) {
-        _selectedDatabase = entry['db'];
+        if (_databases.contains(entry['db'])) {
+          _selectedDatabase = entry['db'];
+        } else {
+          _historyDatabase = entry['db'];
+        }
       }
       _usernameController.text = entry['username'] ?? '';
       _passwordController.clear();
@@ -203,6 +247,9 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
 
   /// Fetches the list of databases for the current URL.
   Future<void> _fetchDatabaseList() async {
+    final lookup = ++_lookup;
+    // A lookup still due for this address would repeat this one.
+    _debounce?.cancel();
     try {
       setState(() {
         _isFetchingDatabases = true;
@@ -211,6 +258,8 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
         _errorMessage = null;
         _workingProtocol = null;
         showError = false;
+        _serverPicksDatabase = false;
+        _databaseManagerDisabled = false;
       });
 
       String rawUrl = _urlController.text.trim();
@@ -245,6 +294,7 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
           final dbList = await _networkService.fetchDatabaseList(
             '$protocol$host',
           );
+          if (!mounted || lookup != _lookup) return;
 
           if (dbList.isNotEmpty) {
             setState(() {
@@ -255,9 +305,12 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
 
             final prefs = await SharedPreferences.getInstance();
             final currentDb = prefs.getString('dbName');
+            if (!mounted || lookup != _lookup) return;
 
             setState(() {
-              if (currentDb != null && _databases.contains(currentDb)) {
+              if (_databases.contains(_historyDatabase)) {
+                _selectedDatabase = _historyDatabase;
+              } else if (currentDb != null && _databases.contains(currentDb)) {
                 _selectedDatabase = currentDb;
               } else if (_databases.isNotEmpty) {
                 _selectedDatabase = _databases.first;
@@ -273,6 +326,42 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
           lastError = error;
         }
       }
+      if (!mounted || lookup != _lookup) return;
+
+      // An empty list (lastError null), a refused one (list_db = False) or
+      // an answer that isn't JSON: settle without the list when possible.
+      final disabled = '$lastError'.contains('DATABASE_MANAGER_DISABLED');
+      if (!success &&
+          (lastError == null || lastError is FormatException || disabled)) {
+        final protocol = protocolsToTry.first;
+        final settled = await _databaseWithoutList('$protocol$host');
+        if (!mounted || lookup != _lookup) return;
+        if (settled != null) {
+          setState(() {
+            _serverPicksDatabase = settled.isEmpty;
+            _selectedDatabase = settled.isEmpty ? null : settled;
+            _workingProtocol = protocol;
+          });
+          return;
+        }
+        if (lastError == null || disabled) {
+          setState(() {
+            _databases = [];
+            showError = true;
+            _selectedDatabase = null;
+            _workingProtocol = null;
+            _databaseManagerDisabled = disabled;
+            _errorMessage =
+                disabled
+                    // Odoo's own words for a hidden list with no database it
+                    // picks.
+                    ? 'The database manager has been disabled by the '
+                        'administrator'
+                    : 'No databases found on this server.';
+          });
+          return;
+        }
+      }
 
       if (!success) {
         setState(() {
@@ -285,6 +374,7 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
         });
       }
     } catch (error) {
+      if (!mounted || lookup != _lookup) return;
       setState(() {
         _errorMessage = _formatLoginError(error);
         _databases = [];
@@ -292,8 +382,45 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
         _selectedDatabase = null;
       });
     } finally {
+      if (mounted && lookup == _lookup) {
+        setState(() {
+          _isFetchingDatabases = false;
+        });
+      }
+    }
+  }
+
+  /// The database to settle on when [baseUrl] hides its list or lists
+  /// none: '' when the server picks one itself, else the one last signed
+  /// into there, or null when there is neither.
+  Future<String?> _databaseWithoutList(String baseUrl) async {
+    final picks = await OdooHttpClient.withClient(
+      (client) =>
+          OdooServerDatabase.serverPicksDatabase(baseUrl, client: client),
+    ).timeout(const Duration(seconds: 15), onTimeout: () => false);
+    if (picks) return '';
+    return OdooServerDatabase.rememberedDatabase(baseUrl);
+  }
+
+  /// Opens the two-factor step for the account being added on [dbName]; an
+  /// empty [dbName] signs in to the database the server picks.
+  Future<void> _openTwoFactor(String url, String dbName) async {
+    if (!mounted) return;
+    final result = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder:
+            (_) => TwoFactorAuthPage(
+              serverUrl: url,
+              database: dbName,
+              username: _usernameController.text.trim(),
+              password: _passwordController.text.trim(),
+              onSuccessRouteName: '/backend',
+            ),
+      ),
+    );
+    if (result == false && mounted) {
       setState(() {
-        _isFetchingDatabases = false;
+        _errorMessage = null;
       });
     }
   }
@@ -383,28 +510,60 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
     try {
       final url =
           '${_workingProtocol ?? selectedProtocol}${_urlController.text.trim()}';
-      final dbName = _selectedDatabase ?? '';
+      var dbName = _selectedDatabase ?? '';
+
+      // A server that hides its list signs in through its login form, on the
+      // database it picks; that session is this sign-in.
+      OdooSession? formSession;
+      if (_serverPicksDatabase) {
+        try {
+          formSession = await AuthService().signInOnServerDatabase(
+            url: url,
+            login: _usernameController.text.trim(),
+            password: _passwordController.text.trim(),
+          );
+          dbName = formSession.dbName;
+        } on ServerDatabaseTwoFactorRequired {
+          if (!mounted) return;
+          setState(() => _isLoading = false);
+          // The two-factor page signs in through the same login form, which
+          // lands on the database the server picks.
+          await _openTwoFactor(url, '');
+          return;
+        } on ServerDatabaseSignInException catch (e) {
+          if (mounted) setState(() => _errorMessage = e.message);
+          return;
+        }
+      }
 
       if (url.isEmpty || dbName.isEmpty) {
         throw Exception("Please select a server and database.");
       }
 
       final authService = AuthService();
-      final session = await authService.authenticateOdoo(
-        url: url,
-        database: dbName,
-        username: _usernameController.text.trim(),
-        password: _passwordController.text.trim(),
-      );
+      final session =
+          formSession ??
+          await authService.authenticateOdoo(
+            url: url,
+            database: dbName,
+            username: _usernameController.text.trim(),
+            password: _passwordController.text.trim(),
+          );
 
       if (session == null) throw Exception("Authentication failed.");
 
-      final client = OdooClient(url);
-      await client.authenticate(
-        dbName,
-        _usernameController.text.trim(),
-        _passwordController.text.trim(),
+      final client = OdooClient(
+        url,
+        sessionId: formSession,
+        httpClient: OdooHttpClient(JsonCookiesClient()),
       );
+      if (formSession == null) {
+        await client.authenticate(
+          dbName,
+          _usernameController.text.trim(),
+          _passwordController.text.trim(),
+        );
+      }
 
       // Verify this account can actually use POS before treating it as the
       // active session. An account that fails this check must never be
@@ -520,27 +679,9 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
         setState(() {
           _isLoading = false;
         });
-        if (!mounted) return;
         final url =
             '${_workingProtocol ?? selectedProtocol}${_urlController.text.trim()}';
-        final dbName = _selectedDatabase ?? '';
-        final result = await Navigator.of(context).push<bool>(
-          MaterialPageRoute(
-            builder:
-                (_) => TwoFactorAuthPage(
-                  serverUrl: url,
-                  database: dbName,
-                  username: _usernameController.text.trim(),
-                  password: _passwordController.text.trim(),
-                  onSuccessRouteName: '/backend',
-                ),
-          ),
-        );
-        if (result == false) {
-          setState(() {
-            _errorMessage = null;
-          });
-        }
+        await _openTwoFactor(url, _selectedDatabase ?? '');
         return;
       }
       if (e.toString().toLowerCase().contains('runbot')) {
@@ -824,17 +965,18 @@ class _SwitchAccountScreenState extends State<SwitchAccountScreen> {
                         height: 48,
                         child: ElevatedButton(
                           onPressed:
-                              _isLoading
+                              _isLoading ||
+                                      (_currentStep == 0 &&
+                                          (_databaseManagerDisabled ||
+                                              _lookingUp))
                                   ? null
                                   : () {
                                     if (_currentStep == 0) {
                                       if (_loginFormKey.currentState!
                                           .validate()) {
-                                        if (_isFetchingDatabases) {
-                                          setState(() {
-                                            _errorMessage =
-                                                "Please wait while the server is being verified...";
-                                          });
+                                        if (_workingProtocol == null) {
+                                          // No server found there: try again.
+                                          _fetchDatabaseList();
                                           return;
                                         }
                                         if (_databases.isNotEmpty &&

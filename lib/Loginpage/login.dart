@@ -11,10 +11,12 @@ import 'package:mobo_pos/Loginpage/two_factor_authentication.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:odoo_rpc/odoo_rpc.dart';
 import 'package:mobo_pos/services/auth_service.dart';
+import 'package:mobo_pos/services/odoo_server_database.dart';
 import 'package:mobo_pos/services/review_service.dart';
 import '../services/password_store.dart';
 import '../services/session_store.dart';
 import '../core/utils/server_url_policy.dart';
+import '../core/network/odoo_http_client.dart';
 
 /// The primary login page supporting username and password authentication against an Odoo server.
 class LoginPage extends StatefulWidget {
@@ -23,12 +25,17 @@ class LoginPage extends StatefulWidget {
   final String? database;
   final OdooClient? client;
 
+  /// The server hides its database list and picks the database itself:
+  /// [database] is empty and sign-in learns the name from the server.
+  final bool serverPicksDatabase;
+
   const LoginPage({
     super.key,
     this.clearAll = false,
     this.serverUrl,
     this.database,
     this.client,
+    this.serverPicksDatabase = false,
   });
 
   @override
@@ -67,7 +74,7 @@ class _LoginPageState extends State<LoginPage> {
     serverUrl = widget.serverUrl ?? '';
     database = widget.database ?? '';
 
-    if (serverUrl.isEmpty || database.isEmpty) {
+    if (serverUrl.isEmpty || !_hasDatabase) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         setState(() {
           _errorMessage = 'Server URL and database are required. Please go back and configure.';
@@ -78,7 +85,7 @@ class _LoginPageState extends State<LoginPage> {
     if (widget.client != null) {
       client = widget.client;
     } else if (serverUrl.isNotEmpty) {
-      client = OdooClient(serverUrl);
+      client = OdooClient(serverUrl, httpClient: OdooHttpClient(JsonCookiesClient()));
     }
 
     // Add listeners to text controllers to update button state
@@ -88,6 +95,8 @@ class _LoginPageState extends State<LoginPage> {
     // Load saved username
     _loadSavedCredentials();
   }
+
+  bool get _hasDatabase => database.isNotEmpty || widget.serverPicksDatabase;
 
   // Update button state when text fields change
   void _updateButtonState() {
@@ -103,7 +112,7 @@ class _LoginPageState extends State<LoginPage> {
     // CRITICAL: Preserve hasSeenGetStarted - user should NEVER see get started again
     final hasSeenGetStarted = prefs.getBool('hasSeenGetStarted');
     
-    await prefs.clear();
+    await OdooServerDatabase.clearPreferencesKeepingDatabases(prefs);
     await SessionStore.clearAll();
     await PasswordStore.clearAll();
     
@@ -125,20 +134,23 @@ class _LoginPageState extends State<LoginPage> {
       serverUrl = savedUrl;
     }
     
-    if (database.isEmpty && savedDatabase != null && savedDatabase.isNotEmpty) {
+    if (!widget.serverPicksDatabase &&
+        database.isEmpty &&
+        savedDatabase != null &&
+        savedDatabase.isNotEmpty) {
       database = savedDatabase;
     }
     
     // Initialize client if we have server URL
     if (client == null && serverUrl.isNotEmpty) {
-      client = OdooClient(serverUrl);
+      client = OdooClient(serverUrl, httpClient: OdooHttpClient(JsonCookiesClient()));
     }
     
     if (savedUsername != null && savedUsername.isNotEmpty) {
       setState(() {
         _usernameController.text = savedUsername;
         // Clear error message if we now have all required data
-        if (serverUrl.isNotEmpty && database.isNotEmpty) {
+        if (serverUrl.isNotEmpty && _hasDatabase) {
           _errorMessage = null;
         }
       });
@@ -298,7 +310,7 @@ class _LoginPageState extends State<LoginPage> {
       return;
     }
 
-    if (serverUrl.isEmpty || database.isEmpty) {
+    if (serverUrl.isEmpty || !_hasDatabase) {
       setState(() {
         _errorMessage = 'Server configuration missing. Please go back and setup server.';
       });
@@ -319,16 +331,61 @@ class _LoginPageState extends State<LoginPage> {
       _errorMessage = null;
     });
 
+    final username = _usernameController.text.trim();
+    final password = _passwordController.text.trim();
+    // A server that hides its list signs in through its login form, on the
+    // database it picks; that session is this sign-in.
+    OdooSession? formSession;
+    if (widget.serverPicksDatabase) {
+      try {
+        formSession = await AuthService().signInOnServerDatabase(
+          url: serverUrl,
+          login: username,
+          password: password,
+        );
+        database = formSession.dbName;
+        client = OdooClient(
+          serverUrl,
+          sessionId: formSession,
+          httpClient: OdooHttpClient(JsonCookiesClient()),
+        );
+      } on ServerDatabaseTwoFactorRequired {
+        if (!mounted) return;
+        setState(() {
+          _isLoading = false;
+          _submitted = false;
+        });
+        // The two-factor page signs in through the same login form, which
+        // lands on the database the server picks.
+        await _openTwoFactor('', username, password);
+        return;
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _errorMessage =
+              e is ServerDatabaseSignInException
+                  ? e.message
+                  : 'Unable to connect to server. Please check your '
+                      'internet connection and server URL.';
+          _isLoading = false;
+          _submitted = false;
+        });
+        return;
+      }
+    }
+
     try {
       // Ensure client is initialized
-      client ??= OdooClient(serverUrl);
+      client ??= OdooClient(serverUrl, httpClient: OdooHttpClient(JsonCookiesClient()));
 
 
-      final session = await client!.authenticate(
-        database,
-        _usernameController.text.trim(),
-        _passwordController.text.trim(),
-      );
+      final session =
+          formSession ??
+          await client!.authenticate(
+            database,
+            _usernameController.text.trim(),
+            _passwordController.text.trim(),
+          );
 
 
       if (session.userId > 0) {
@@ -404,29 +461,36 @@ class _LoginPageState extends State<LoginPage> {
           _isLoading = false;
           _submitted = false;
         });
-        if (!mounted) return;
-        final result = await Navigator.of(context).push<bool>(
-          MaterialPageRoute(
-            builder: (_) => TwoFactorAuthPage(
-              serverUrl: serverUrl,
-              database: database,
-              username: _usernameController.text.trim(),
-              password: _passwordController.text.trim(),
-              onSuccessRouteName: '/backend',
-            ),
-          ),
-        );
-        if (result == false && mounted) {
-          setState(() {
-            _errorMessage = null;
-          });
-        }
+        await _openTwoFactor(database, username, password);
         return;
       }
       setState(() {
         _errorMessage = formatted;
         _isLoading = false;
         _submitted = false;
+      });
+    }
+  }
+
+  /// Opens the two-factor step for [login] on [db]; an empty [db] signs in
+  /// to the database the server picks.
+  Future<void> _openTwoFactor(String db, String login, String password) async {
+    if (!mounted) return;
+    final result = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder:
+            (_) => TwoFactorAuthPage(
+              serverUrl: serverUrl,
+              database: db,
+              username: login,
+              password: password,
+              onSuccessRouteName: '/backend',
+            ),
+      ),
+    );
+    if (result == false && mounted) {
+      setState(() {
+        _errorMessage = null;
       });
     }
   }

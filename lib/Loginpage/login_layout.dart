@@ -165,10 +165,6 @@ class LoginLayout extends StatelessWidget {
   }
 
   // Build header section (legacy - kept for compatibility)
-  Widget _buildHeader() {
-    return _buildSignInHeader();
-  }
-
   // Build Sign In header section (without Sales App text)
   Widget _buildSignInHeader() {
     return Column(
@@ -424,6 +420,7 @@ class LoginDropdownField extends StatelessWidget {
   }
 }
 
+/// The error message of the sign-in screens.
 class LoginErrorDisplay extends StatelessWidget {
   final String? error;
 
@@ -907,25 +904,13 @@ class _LoginUrlTextFieldState extends State<LoginUrlTextField> {
             ),
           ),
         ),
-        // Show URL history count if available
-        // if (widget.urlHistory.isNotEmpty && widget.enabled)
-        //   Padding(
-        //     padding: const EdgeInsets.only(top: 4, left: 4),
-        //     child: Text(
-        //       '${widget.urlHistory.length} recent server${widget.urlHistory.length == 1 ? '' : 's'} available - tap to select',
-        //       style: GoogleFonts.manrope(
-        //         fontSize: 11,
-        //         fontWeight: FontWeight.w400,
-        //         color: Colors.white70,
-        //       ),
-        //     ),
-        //   ),
       ],
     );
   }
 }
 
 // Common button widget
+/// The main button of the sign-in screens, with a loading state.
 class LoginButton extends StatelessWidget {
   final String text;
   final VoidCallback? onPressed;
